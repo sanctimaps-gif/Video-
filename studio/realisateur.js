@@ -174,12 +174,14 @@ export class Realisateur {
         brief.places.push({ name: p, iso: iso || brief.countries[0] || null });
       }
     }
-    if (/\bcalendrier|saint du jour|fete(s|e|es)? (aujourd|demain|le |ce )|fetes? aujourd/.test(t)) {
+    if (/\bcalendrier|saints? du jours?|saints? (d aujourd hui|de demain|de ce jour)|fete(s|e|es)? (aujourd|d aujourd|demain|le |ce )|fetes? aujourd|qui (est|sont) fetes?/.test(t)) {
       const m = /\b(\d{1,2}(?:er)?\s+(?:janv|fevr|mars|avri|mai|juin|juil|aout|sept|octo|nove|dece)\w*)/.exec(t);
       brief.calendar = { day: /demain/.test(t) ? 'demain' : m ? m[1] : "aujourd'hui" };
     }
     // « apparition progressive » est une transition, pas le corpus des apparitions.
     brief.apparitions = /\bapparitions?\b/.test(t.replace(/apparitions? progressives?|en fondu/g, ''));
+    // « les miracles », « miracles eucharistiques » (sans saint nommé) : la carte des miracles.
+    brief.miracles = /\b(les|des|aux|un|ces) miracles?\b|\bmiracles? eucharistiques?\b|^miracles?\b/.test(t) && !/\b(miracles? de (saint|sainte)|ses miracles|son miracle)\b/.test(t);
     const w = brief.wants;
     w.lieux = /\b(lieux|endroits|deplacements?|voyages?|parcours|itineraire|vecu|sa vie|vie de|histoire|ou il|ou elle)\b/.test(t);
     w.profile = /\b(fiche|presente|presenter|presentation|biographie|qui (etait|est)|raconte|histoire|vie)\b/.test(t) || brief.saints.length > 0;
@@ -224,19 +226,32 @@ export class Realisateur {
 
     // Les parties de l'application à présenter (« les jeux, le saint du jour et la newsletter »), dans l'ordre cité.
     const PARTS = [['jeu-quiz', /\bquiz\b/], ['jeu-chaine', /\bchaine (de|des) saints?\b/], ['jeu-qui', /\bqui est ce\b/],
-      ['jeux', /\b(jeux|jeu|jouer|ludique)\b/], ['daily', /\b(saints? du jour|fetes? du jour|qui est fete|fete aujourd hui)\b/],
+      ['jeux', /\b(jeux|jeu|jouer|ludique)\b/], ['daily', /\b(saints? du jours?|saints? d aujourd hui|fetes? du jour|qui est fete|fete aujourd hui)\b/],
       ['bible', /\b(bible|messe|lectures? (du jour|de la messe)|evangile du jour|aelf)\b/], ['lettre', /\b(newsl\w*|lettre quotidienne|lettre du jour|la lettre|abonne\w*|s abonner|inscri\w* a la lettre|courriels?|e ?mails?)\b/],
-      ['search', /\b(la recherche|rechercher|moteur de recherche|chercher un saint)\b/], ['add', /\b(ajouter une fiche|proposer une fiche|contribu\w*|ajout d une fiche)\b/],
+      ['search', /\b(la recherche|rechercher|moteur de recherche|chercher un saint)\b/], ['add', /\b(ajouter une fiche|proposer une fiche|contribu\w*|ajout d une fiche|(ajouter|proposer|ajout d|ajout de) (un|une) (saint|sainte|bienheureux|bienheureuse|fiche))\b/],
       ['settings', /\b(parametres|reglages|mode sombre|theme sombre|changer la langue|rappels?|notifications?)\b/]];
     brief.sections = PARTS.map(([k, re]) => { const m = re.exec(t); return m ? [m.index, k] : null; }).filter(Boolean).sort((a, b) => a[0] - b[0]).map(([, k]) => k);
     // « les jeux » avec un jeu précis : le jeu précis suffit.
     if (brief.sections.some((k) => k.startsWith('jeu-')) && brief.sections.includes('jeux') && !/\bjeux\b/.test(t)) brief.sections = brief.sections.filter((k) => k !== 'jeux');
+    // « Présente l'application », « fais une pub pour SanctiMaps », « montre tout ce que fait l'appli » :
+    // la visite de l'application, partie par partie (le saint du jour, la recherche, les jeux, la lettre).
+    const appTour = /\b(presente\w*|montre\w*|decouvr\w*|pub|publicite|promo\w*|fai\w* connaitre|tout ce que|explique\w*|visite|tour)\b[^.!?]{0,40}\b(l application|l appli|appli|application|le site|ce site|sanctimaps|l outil)\b/.test(t)
+      || /\b(pub|publicite|promo\w*)\b/.test(t) || brief.wants.demo;
+    if (appTour && !brief.sections.length && !brief.saints.length && !brief.places.length && !brief.countries.length) {
+      brief.sections = ['daily', 'search', 'jeux', 'lettre'];
+      brief.wants.demo = false;
+      brief.calendar = null;
+      brief.appTour = true;
+    }
     if (brief.sections.length && !brief.sections.every((k) => k === 'daily')) brief.calendar = null;
     // Sans durée demandée, une présentation de l'application reste courte : ~10 s par partie (le guide : pas plus long que nécessaire).
     if (!brief.targetGiven && brief.sections.length && !brief.saints.length) {
       const scenes = brief.sections.length + (brief.sections.length === 1 && brief.sections[0] === 'jeux' ? 1 : 0);
       brief.target = Math.min(45, Math.max(24, 14 + 12 * scenes));
     }
+
+    // Apparitions ou miracles sans durée demandée : peu de scènes, une vidéo courte.
+    if (!brief.targetGiven && !brief.saints.length && (brief.apparitions || brief.miracles) && !brief.sections.length) brief.target = 30;
 
     // Rien de nommé (ni saint, ni lieu, ni siècle…) : on interprète la demande
     // avec les données du site (patronage, rôle, époque, prénom, mots de la fiche).
@@ -279,7 +294,7 @@ export class Realisateur {
     const region = (brief.countries.length || brief.continents.length) && one && !brief.places.length
       ? { countries: [...brief.countries], continents: [...brief.continents] } : null;
     if (brief.saints.length || brief.places.length || ((brief.countries.length || brief.continents.length) && !region) || brief.century
-      || brief.calendar || brief.apparitions || brief.sections?.length) return;
+      || brief.calendar || brief.apparitions || brief.miracles || brief.sections?.length) return;
     const inRegion = (s) => !region || region.countries.includes(s.country) || region.continents.includes(this.data.countryById.get(s.country)?.continent);
     const saints = await this.data.saints();
     const texts = await this.data.texts();
@@ -388,7 +403,7 @@ export class Realisateur {
     if (taken.some((n) => c.includes(fold(n)))) return true;
     if (this.data.countriesIn(clause).length || brief.places.some((p) => c.includes(fold(p.name)))) return true;
     if (Object.keys(CONT_WORDS).some((w) => new RegExp(`\\b${w}\\b`).test(c))) return true;
-    if (/\b(jeux?|quiz|chaine de saints|qui est ce|saint du jour|bible|messe|lectures?|newsl\w*|lettre|abonne\w*|courriel|e ?mails?|recherche|parametres|reglages|application|appli|site|partie|rubrique|fonctionnalites?)\b/.test(c)) return true;
+    if (/\b(jeux?|quiz|chaine de saints|qui est ce|saints? du jours?|saints? d aujourd hui|aujourd hui|miracles?|bible|messe|lectures?|newsl\w*|lettre|abonne\w*|courriel|e ?mails?|recherche|parametres|reglages|application|appli|site|partie|rubrique|fonctionnalites?)\b/.test(c)) return true;
     return /\b(monde|planisphere|fiche|lieux|endroits|villes?|zones?|regions?|survol\w*|fondations?|tombeau|sepulture|deplacements?|parcours|vie|histoire|croises?|contemporains|siecles?|calendrier|fetes?|fete|aujourd hui|demain|saint du jour|apparitions?|termine|conclu\w*|commence\w*|introduction|intro|pays|ville|region|carte|rapproche|approche|progressivement|zoome sur|descend\w*|sur (le |la )?saint|saints? de|saints? en)\b/.test(c);
   }
 
@@ -416,7 +431,7 @@ export class Realisateur {
     const R = []; const ask = (q, a) => R.push({ q, a });
     const S = brief.saints[0];
     const lieux = S ? await this.lifePlaces(S) : [];
-    const focus = S ? 'saint' : brief.sections?.length && !brief.calendar ? 'sections' : brief.apparitions ? 'apparitions' : brief.calendar ? 'calendar' : brief.century ? 'century'
+    const focus = S ? 'saint' : brief.sections?.length && !brief.calendar ? 'sections' : brief.apparitions ? 'apparitions' : brief.miracles ? 'miracles' : brief.calendar ? 'calendar' : brief.century ? 'century'
       : (brief.places.length || brief.countries.length || brief.continents.length) ? 'place' : brief.explicit.length ? 'commands' : 'default';
     brief.focus = focus;
     const subject = S ? `${nameOf(S)} (${lifespan(S)})${titlesOf(S).length ? ', ' + titlesOf(S).join(', ') : ''}`
@@ -424,7 +439,7 @@ export class Realisateur {
         : focus === 'calendar' ? `les saints fêtés ${brief.calendar.day === "aujourd'hui" ? "aujourd'hui" : brief.calendar.day === 'demain' ? 'demain' : 'le ' + brief.calendar.day}`
           : focus === 'century' ? `les saints du ${brief.century}e siècle${brief.countries[0] ? ' en ' + this.data.countryName(brief.countries[0]) : ''}`
             : focus === 'sections' ? `l'application SanctiMaps : ${brief.sections.map((k) => SECTIONS[k].label.toLowerCase()).join(', ')}`
-            : focus === 'apparitions' ? 'les apparitions' : focus === 'commands' ? 'une démonstration de l\'application' : 'les saints de France (demande trop vague : découverte par défaut)';
+            : focus === 'apparitions' ? 'les apparitions' : focus === 'miracles' ? 'les miracles' : focus === 'commands' ? 'une démonstration de l\'application' : 'les saints de France (demande trop vague : découverte par défaut)';
     ask('Quel est le sujet ?', cap(subject) + '.');
     if (brief.interpretation) ask('Comment ai-je compris la demande ?', brief.interpretation);
     // L'idée générale : ce que la vidéo veut faire comprendre, pas seulement ce qu'elle montre.
@@ -531,11 +546,21 @@ export class Realisateur {
     } else if (brief.focus === 'apparitions') {
       add('apparitions_on', {}, { purpose: 'Le corpus des apparitions', priority: 1, weight: 0.8, caption: { title: 'Les apparitions', sub: 'SanctiMaps' } });
       if (home) this.approach(add, V, cont, home, false);
-      const name = brief.places[0]?.name;
-      if (name) {
-        add('open_apparition', { name }, { purpose: `L'apparition de ${name}`, priority: 1, weight: 1 });
-        add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
-      }
+      // Le lieu demandé, sinon une apparition célèbre (au hasard : chaque vidéo en montre une autre).
+      const FAMOUS = ['Lourdes', 'Fatima', 'Guadalupe', 'Rue du Bac', 'La Salette', 'Pontmain'];
+      const name = brief.places[0]?.name || FAMOUS[Math.floor(this.rand() * FAMOUS.length)];
+      add('open_apparition', { name }, { purpose: `Une apparition : ${name}`, priority: 1, weight: 1,
+        narration: `Parmi elles, ${name}.` });
+      add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
+    } else if (brief.focus === 'miracles') {
+      add('miracles_on', {}, { purpose: 'La carte des miracles', priority: 1, weight: 1, caption: { title: 'Les miracles', sub: 'Miracles eucharistiques et prodiges, sur la carte' },
+        narration: 'SanctiMaps recense aussi des miracles, partout dans le monde.' });
+      if (home) this.approach(add, V, cont, home, false);
+      // Un miracle célèbre, trouvé par la recherche (vue du monde : aucune croix n'est assez grande pour être touchée).
+      const MIRACLES = ['Lanciano', 'Bruges', 'Ferrare', 'Augsbourg'];
+      const m = brief.places[0]?.name || MIRACLES[Math.floor(this.rand() * MIRACLES.length)];
+      add('open_apparition', { name: m, scope: 'miracles' }, { purpose: `Un miracle : ${m}`, priority: 1, weight: 1, narration: `Par exemple, à ${m}.` });
+      add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
     } else if (brief.focus === 'default') {
       this.notes.push('Demande trop vague pour un sujet précis : découverte des saints de France.');
       this.approach(add, V, 'europe', 'FRA');
@@ -767,6 +792,7 @@ export class Realisateur {
     if (brief.focus === 'calendar') return 'Le calendrier des saints';
     if (brief.focus === 'century') return `Les saints du ${brief.century}e siècle`;
     if (brief.focus === 'apparitions') return 'Les apparitions';
+    if (brief.focus === 'miracles') return 'Les miracles';
     if (brief.focus === 'commands') return 'SanctiMaps en action';
     if (brief.focus === 'sections') return brief.sections.length === 1 ? `SanctiMaps : ${SECTIONS[brief.sections[0]].label.toLowerCase()}` : 'Découvrez SanctiMaps';
     return 'Les saints de France';

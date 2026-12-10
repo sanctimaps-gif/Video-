@@ -67,7 +67,7 @@ export class Director {
       case 'calendar': return sm.feastDay(p.day);
       case 'apparitions_on': return sm.setCorpus('apparitions');
       case 'apparitions_off': return sm.setCorpus('saints');
-      case 'open_apparition': return sm.openApparition(p.name);
+      case 'open_apparition': return sm.openApparition(p.name, p.scope || 'apparitions');
       case 'pan': {
         const r = await sm.pan(p.direction || 'east', p.fraction || 0.3);
         return new Report('déplacement', r.ok, r.ok ? '' : 'borné par le site');

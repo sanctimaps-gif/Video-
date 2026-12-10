@@ -546,6 +546,10 @@ export class Narrateur {
         { id: 's-q', tags: ['question'], text: `Qui étaient les saints du ${brief?.century}e siècle ? La carte va nous le montrer.` },
         { id: 's-epique', tags: ['epique', 'question'], text: `Que reste-t-il des saints du ${brief?.century}e siècle ? Leurs noms, leurs villes, et une carte pour les retrouver.` },
       ],
+      miracles: [
+        { id: 'm-q', tags: ['question', 'mystere'], text: 'Savez-vous que la carte recense plus d\'une centaine de miracles ? En voici un.' },
+        { id: 'm-carte', tags: ['epique', 'question'], text: 'Et si les miracles avaient laissé leur trace sur une carte ? La voici.' },
+      ],
       apparitions: [
         { id: 'a-q', tags: ['question', 'mystere'], text: 'Lourdes, Fátima, Guadalupe : savez-vous où le ciel s\'est montré aux hommes ?' },
         { id: 'a-carte', tags: ['epique', 'question'], text: 'Saviez-vous que des apparitions sont rapportées sur presque tous les continents ? Les voici réunies sur une seule carte.' },

@@ -86,7 +86,10 @@ chaîne de saints, « Qui est-ce ? » —, paramètres, lettre quotidienne), dan
 montre pour de vrai (action « Partie : … ») : l'écran s'ouvre, un titre et une phrase de la voix disent à
 quoi sert la partie, d'après les textes du site. Le saint du jour ouvre sa fiche ; la lettre est désignée
 dans les paramètres. Mêlées à un saint (« présente saint Martin puis montre la Bible »), les parties
-viennent après son histoire. Sans durée demandée, la vidéo dure environ 12 s par partie.
+viennent après son histoire. Sans durée demandée, la vidéo dure environ 12 s par partie. « Présente
+l'application », « présente le site », « fais une pub pour SanctiMaps », « montre tout ce que fait l'appli »
+donnent la visite de l'application (saint du jour, recherche, jeux, lettre). « Les apparitions » et « les
+miracles » montrent leur carte puis une fiche célèbre (Lourdes, Fátima, La Salette… ; Lanciano, Ferrare…).
 
 **Anecdotes sourcées.** `tools/anecdotes.py` rassemble des anecdotes sur les saints, à partir des
 sources validées : **Wikipédia en français** pour le texte (seules les phrases appuyées sur une référence,
