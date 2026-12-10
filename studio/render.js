@@ -103,6 +103,9 @@ export class FrameRenderer {
     this.ctx = this.canvas.getContext('2d');
     this.styleCache = new Map(); this.images = new Map();
     this.dirty = true; this.overlay = null; this.frames = 0; this.thumb = null; this.thumbAt = thumbAt; this.overlayRenders = 0; this.mapMs = 0; this.overlayMs = 0;
+    // Caméra virtuelle : jamais plus de ~2 s sur le même plan (voir ``camera``).
+    this.cam = { k: 1, fx: 0.5, fy: 0.5, from: null, at: 0, still: 0, cut: 0, cuts: 0 };
+    this.maxStill = Math.round(fps * 1.5);
   }
   get D() { return this.iframe.contentDocument; }
 
@@ -415,6 +418,7 @@ export class FrameRenderer {
       this.trouble('interface', e, 'overlayFails');
       if (this.goodOverlay) this.ctx.drawImage(this.goodOverlay, 0, 0, this.width, this.height);
     }
+    this.camera();
     this.drawCaption();
     this.drawSubtitle();
     this.drawCursor();
@@ -450,9 +454,64 @@ export class FrameRenderer {
    * « s'enfonce » au clic avec une onde rouge. ``cursorOf()`` donne sa
    * position (pixels de la page du site) et l'heure de l'horloge du studio.
    */
+  /**
+   * Caméra virtuelle. Le spectateur décroche quand l'image ne bouge plus : dès
+   * que la carte et l'interface restent quasi identiques pendant 1,5 s (lecture
+   * d'une fiche, pause), un zoom de relance change le plan — tour à tour vers le
+   * haut, vers le bas, un plan plus large — en 0,2 s, comme une coupe de
+   * monteur. Titres, sous-titres et souris sont posés ensuite, jamais coupés.
+   */
+  camera() {
+    const W = this.width, H = this.height, cam = this.cam;
+    // Ce qui a changé depuis l'image précédente, sur une vignette de 24×24.
+    if (!this.probe) { this.probe = document.createElement('canvas'); this.probe.width = this.probe.height = 24; this.probeCtx = this.probe.getContext('2d', { willReadFrequently: true }); }
+    this.probeCtx.drawImage(this.canvas, 0, 0, 24, 24);
+    const px = this.probeCtx.getImageData(0, 0, 24, 24).data;
+    // On compare au début du plan en cours (et non à l'image d'avant) : une petite
+    // animation continue ne compte pas comme un nouveau plan, seul un vrai changement visible.
+    let diff = 0;
+    if (this.planProbe) for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - this.planProbe[i]) + Math.abs(px[i + 1] - this.planProbe[i + 1]);
+    diff /= 24 * 24 * 2;
+    if (!this.planProbe || diff > 12) { this.planProbe = new Uint8ClampedArray(px); cam.still = 0; } else cam.still += 1;
+    // Trop longtemps sur le même plan : on coupe vers un autre cadrage.
+    if (cam.still >= this.maxStill) {
+      const wide = W > H;
+      const SHOTS = wide
+        ? [{ k: 1.2, fx: 0.5, fy: 0.42 }, { k: 1, fx: 0.5, fy: 0.5 }, { k: 1.3, fx: 0.62, fy: 0.56 }, { k: 1.12, fx: 0.38, fy: 0.5 }]
+        : [{ k: 1.22, fx: 0.5, fy: 0.34 }, { k: 1, fx: 0.5, fy: 0.5 }, { k: 1.32, fx: 0.5, fy: 0.68 }, { k: 1.1, fx: 0.5, fy: 0.5 }];
+      let next = SHOTS[cam.cut % SHOTS.length];
+      if (next.k === cam.k && next.fx === cam.fx && next.fy === cam.fy) next = SHOTS[(cam.cut + 1) % SHOTS.length];
+      cam.from = { k: cam.k, fx: cam.fx, fy: cam.fy }; cam.at = this.frames;
+      Object.assign(cam, next); cam.cut += 1; cam.cuts += 1; cam.still = 0;
+      this.planProbe = null; // le nouveau cadrage ouvre un nouveau plan
+    }
+    // Le passage d'un cadrage à l'autre : 0,2 s, avec une accélération douce.
+    const t = cam.from ? Math.min(1, (this.frames - cam.at) / Math.max(1, Math.round(this.fps * 0.2))) : 1;
+    const e = 1 - (1 - t) ** 3;
+    const mix = (a, b) => a + (b - a) * e;
+    let k = cam.from ? mix(cam.from.k, cam.k) : cam.k; const fx = cam.from ? mix(cam.from.fx, cam.fx) : cam.fx, fy = cam.from ? mix(cam.from.fy, cam.fy) : cam.fy;
+    if (t >= 1) cam.from = null;
+    // Dans chaque plan, une lente poussée vers l'avant (+5 % en 2 s) : l'image n'est
+    // jamais parfaitement immobile, même sur un écran presque blanc de l'application.
+    const push = 1 + 0.05 * Math.min(1, (this.frames - cam.at) / (this.fps * 2));
+    k *= push;
+    this.view = null;
+    if (k <= 1.001) return;
+    const sw = W / k, sh = H / k;
+    const sx = Math.min(W - sw, Math.max(0, fx * W - sw / 2)), sy = Math.min(H - sh, Math.max(0, fy * H - sh / 2));
+    if (!this.camCanvas) { this.camCanvas = document.createElement('canvas'); this.camCanvas.width = W; this.camCanvas.height = H; }
+    const g = this.camCanvas.getContext('2d');
+    g.drawImage(this.canvas, 0, 0);
+    this.ctx.drawImage(this.camCanvas, sx, sy, sw, sh, 0, 0, W, H);
+    this.view = { k, sx, sy };
+  }
+
   drawCursor() {
     const c = this.cursorOf?.(); if (!c?.visible) return;
-    const ctx = this.ctx, s = this.scale, x = c.x * s, y = c.y * s;
+    const ctx = this.ctx, s = this.scale;
+    // La souris suit le cadrage de la caméra virtuelle.
+    const v = this.view;
+    const x = v ? (c.x * s - v.sx) * v.k : c.x * s, y = v ? (c.y * s - v.sy) * v.k : c.y * s;
     const age = c.now - c.pressAt;
     const fade = Math.min(1, Math.max(0, (c.now - c.shownAt) / 250));
     ctx.save();
@@ -589,14 +648,14 @@ export class FrameRenderer {
     this.release();
     const drawn = Math.max(1, this.frames - this.skip);
     return { frames: this.frames, thumb: this.thumb ? await this.thumb : null, bytes: this.bytes,
-      stats: { mapMs: this.mapMs / drawn, mapRenders: this.mapRenders, limited: !!this.limited, overlayMs: this.overlayMs / Math.max(1, this.overlayRenders), overlayRenders: this.overlayRenders } };
+      stats: { mapMs: this.mapMs / drawn, mapRenders: this.mapRenders, cuts: this.cam.cuts, limited: !!this.limited, overlayMs: this.overlayMs / Math.max(1, this.overlayRenders), overlayRenders: this.overlayRenders } };
   }
 
   abort() { this.observer?.disconnect(); try { destroyContext(this.context); } catch { /* jamais créé */ } this.release(); }
 
   /** Rend la mémoire des toiles tout de suite (Safari les garde sinon longtemps). */
   release() {
-    for (const c of [this.canvas, this.overlayCanvas, this.goodMap, this.goodOverlay]) if (c) { c.width = 0; c.height = 0; }
+    for (const c of [this.canvas, this.overlayCanvas, this.goodMap, this.goodOverlay, this.camCanvas]) if (c) { c.width = 0; c.height = 0; }
     this.images.clear(); this.imageChars = 0; this.styleCache.clear(); this.overlay = null;
   }
 }

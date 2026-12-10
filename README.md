@@ -155,6 +155,10 @@ dans Photos sans ce geste). Il n'y a pas de serveur : la vidéo est calculée pa
   Les boutons qui feraient sortir de la vidéo (téléchargement, autorisation du téléphone,
   installation, compte, envoi d'une proposition) ne sont jamais pressés. Chaque chargement de
   la carte repart des réglages par défaut du site.
+* **Jamais plus de 2 s sur le même plan** : pendant le rendu, une caméra virtuelle surveille
+  l'image ; si la carte et l'interface restent quasi identiques 1,5 s, elle coupe vers un autre
+  cadrage (gros plan, plan large, décalage haut/bas, transition de 0,2 s), et chaque plan avance
+  lentement (+5 % en 2 s). Le curseur suit le cadrage ; titres et sous-titres restent fixes.
 * **« Enregistrer la vidéo (MP4) »** — iPhone, iPad et ordinateur : la vidéo est fabriquée
   image par image sur l'appareil (30 images/s exactes, 1080p, H.264), puis proposée au
   téléchargement ou, sur iPhone, à « Enregistrer la vidéo » dans Photos. Le rendu prend
