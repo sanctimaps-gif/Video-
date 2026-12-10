@@ -36,6 +36,70 @@ français, ajout, suppression) ; **🤖 Génération automatique** génère puis
 C'est un moteur de règles de réalisation qui tourne sur l'appareil, sans serveur ni modèle de
 langage : il n'invente ni commande, ni lieu, ni fait.
 
+**La voix off IA.** Chaque vidéo est racontée par une voix de conteur (ElevenLabs, par exemple
+« Christian Page – Storyteller ») : case **Voix off IA sur chaque vidéo**, cochée par défaut. Le narrateur
+(`studio/narrateur.js`) écrit le texte à partir des seules données du site (fiche, dates, lieux et leurs
+anecdotes, patronages) : une **accroche** dès la première seconde (âge, énigme, flash-back, date, question…),
+l'**histoire** scène après scène, puis une **fin** qui invite à aller sur SanctiMaps. Une graine différente à
+chaque génération change l'accroche, les tournures, l'ordre du parcours et la conclusion, et évite les
+accroches des dernières vidéos. La demande passe avant le hasard : ton (« mystérieuse », « épique »,
+« émouvante »…), type d'accroche (« commence par une question »), texte exact (« La voix off dit : « … » »),
+ou « sans voix off ». Le texte de chaque scène s'affiche dans le storyboard et se modifie (✎) ;
+**🔊 Écouter la voix off** le fait lire avant le tournage ; **✨ Améliorer** le réécrit autrement.
+Réglages (**🎙️ Réglages de la voix off IA**) : l'ID de la voix (« ⋮ → Copier l'ID de voix » sur ElevenLabs,
+après l'avoir ajoutée à « Mes voix ») et une clé API ElevenLabs ; ils restent sur l'appareil et ne sont
+envoyés qu'à ElevenLabs (`studio/voix.js`). Avant le tournage, chaque phrase est lue (avec ses voisines,
+pour une intonation continue), les scènes s'allongent au besoin pour qu'elle ait le temps d'être dite, et
+elle est posée dans le MP4 à l'instant exact où sa scène commence, la musique baissant sous la voix.
+Sans réglage ou en cas d'erreur (clé refusée, crédits épuisés), la vidéo se fait sans voix off et le
+journal dit pourquoi. Les vidéos sont **dynamiques par défaut** (le but : donner envie d'aller sur le site).
+
+**Comprendre l'idée, capter en 3 secondes** (d'après le guide « Les 3 premières secondes »). Le réalisateur
+dégage d'abord l'**idée générale** de la demande, au-delà des mots-clés : l'angle (courage, jeunesse, mort,
+miracle, parcours, charité, protection, fondation, foi), le public, et la **question** posée (« Pourquoi saint
+Martin a-t-il partagé son manteau ? », « une vidéo qui montre que… »). Il la montre dans « Réflexion du
+réalisateur ». Tout le script s'aligne sur cette seule idée : l'accroche l'annonce, les phrases de la fiche et
+les anecdotes sont choisies parce qu'elles y répondent, et la **réponse est gardée pour la fin** (« Et voici la
+réponse… »). Un saint est reconnu où qu'il soit nommé dans la phrase. Règles du guide appliquées : première
+phrase de moins de 10 mots qui ouvre une boucle, leviers variés (curiosité, contradiction, identification par
+le patronage, histoire, chiffre, « reste jusqu'au dernier »), on **tutoie** (sauf « vouvoie »), parcours numéroté
+quand c'est le sujet, fin qui relance ou boucle sur le début. À l'image : un **texte d'accroche de 3 à 8 mots**,
+complémentaire de la voix, dès la première image en haut ; l'image bouge dans les 2 premières secondes ;
+**sous-titres** de la voix off incrustés (case cochée par défaut) pour ceux qui regardent sans le son ; la
+musique démarre tout de suite et passe sous la voix.
+
+**Comprendre une demande qui ne nomme rien.** Quand ni saint, ni lieu, ni siècle n'est nommé, le
+réalisateur interprète la demande avec les données du site au lieu de retomber sur « les saints de
+France » : patronage (« patron des marins », « la sainte des malades », « le saint des animaux »), rôle
+(roi, pape, martyr, missionnaire, ermite…), sainte, mort jeune, époque (Moyen Âge, premiers chrétiens,
+saints récents), nationalité ou continent (« une sainte polonaise », « un saint africain » ; au pluriel,
+« les saints italiens », c'est la visite du pays), prénom (« mon prénom c'est Bernadette »), ou mots rares
+cherchés dans les fiches (« le saint au dragon »). Il choisit le saint qui répond le mieux (les plus connus
+d'abord, avec un peu de hasard), en fait la question d'ouverture (« Sais-tu quel saint protège les
+marins ? ») et explique son choix dans sa réflexion, avec d'autres possibilités. Sans aucun indice : un saint
+différent à chaque fois, parmi les plus documentés, de préférence fêté ces jours-ci.
+
+**Présenter une partie de l'application.** « Présente les jeux », « montre le saint du jour », « comment
+s'abonner à la newsletter », « présente le quiz, la Bible et les réglages »… Le réalisateur reconnaît les
+parties de SanctiMaps citées (saint du jour, Bible et messe, recherche, ajout d'une fiche, jeux — quiz,
+chaîne de saints, « Qui est-ce ? » —, paramètres, lettre quotidienne), dans l'ordre de la demande, et les
+montre pour de vrai (action « Partie : … ») : l'écran s'ouvre, un titre et une phrase de la voix disent à
+quoi sert la partie, d'après les textes du site. Le saint du jour ouvre sa fiche ; la lettre est désignée
+dans les paramètres. Mêlées à un saint (« présente saint Martin puis montre la Bible »), les parties
+viennent après son histoire. Sans durée demandée, la vidéo dure environ 12 s par partie.
+
+**Anecdotes sourcées.** `tools/anecdotes.py` rassemble des anecdotes sur les saints, à partir des
+sources validées : **Wikipédia en français** pour le texte (seules les phrases appuyées sur une référence,
+dont le saint est le sujet, tirées des parties qui racontent sa vie, sa légende ou son culte ; lien permanent
+vers la version lue, licence CC BY-SA) et **Nominis** (Église de France) pour la confirmation (son texte n'est
+pas recopié : une anecdote que sa notice corrobore est marquée « confirmée par Nominis ») et le **Vatican**
+(biographies officielles en français des saints canonisés, `--vatican` : quelques phrases courtes citées avec
+leur lien, et la confirmation des anecdotes de Wikipédia qu'elles corroborent). Les légendes sont
+gardées mais toujours dites comme telles (« Selon la tradition… »). Le résultat (`studio/data/anecdotes/`, un
+fichier par lettre) est chargé à la demande par le narrateur : l'anecdote passe dans la fiche ou l'accroche,
+et sa source est citée sous le storyboard. Lecture lente et identifiée ; reprise automatique après coupure :
+`python3 tools/anecdotes.py --site <dossier du dépôt sanctimaps>`.
+
 **Le son.** La case **Musique d'ambiance** ajoute au MP4 une musique douce composée sur l'appareil
 (accords tenus, notes de cloche, écho ; `studio/son.js`), à la durée exacte de la vidéo, avec entrée et
 sortie en fondu : rien n'est téléchargé, aucun droit d'auteur. **🎙️ Enregistrer la voix off** ouvre un

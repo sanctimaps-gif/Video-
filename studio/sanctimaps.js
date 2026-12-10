@@ -5,11 +5,17 @@
 export const TRANSITION_MS = 720;
 const WHEEL_COEF = 0.0015;
 
+// Noms des continents dans toutes les langues du site (son fil d'Ariane suit la
+// langue du téléphone), plus quelques façons courantes de les dire en français.
 export const CONTINENTS = {
-  europe: ['europe'], africa: ['afrique', 'africa'], asia: ['asie', 'asia', 'moyen orient', 'proche orient'],
-  'north-america': ['amerique du nord', 'north america', 'amerique centrale'],
-  'south-america': ['amerique du sud', 'amerique latine', 'south america'],
-  oceania: ['oceanie', 'oceania'],
+  europe: ['europe', 'europa', 'европа', 'أوروبا', '欧洲'],
+  africa: ['afrique', 'africa', 'afrika', 'afryka', 'африка', 'أفريقيا', '非洲'],
+  asia: ['asie', 'asia', 'asien', 'azie', 'azja', 'азия', 'آسيا', '亚洲', 'moyen orient', 'proche orient'],
+  'north-america': ['amerique du nord', 'north america', 'amerique centrale', 'nordamerika', 'america del norte', 'america settentrionale',
+    'america septentrionalis', 'noord amerika', 'ameryka połnocna', 'america do norte', 'северная америка', 'أمريكا الشمالية', '北美洲'],
+  'south-america': ['amerique du sud', 'amerique latine', 'south america', 'sudamerika', 'america del sur', 'america meridionale',
+    'america meridionalis', 'zuid amerika', 'ameryka południowa', 'america do sul', 'южная америка', 'أمريكا الجنوبية', '南美洲'],
+  oceania: ['oceanie', 'oceania', 'ozeanien', 'океания', 'أوقيانوسيا', '大洋洲'],
 };
 export const CONTINENT_LABEL = {
   europe: "l'Europe", africa: "l'Afrique", asia: "l'Asie", oceania: "l'Océanie",
@@ -618,7 +624,9 @@ export class SanctiMaps {
     const country = this.data.countryById.get(iso); const label = this.data.countryName(iso);
     let s = this.snapshot();
     if (s.ficheOpen) { await this.closeProfile(); s = this.snapshot(); }
-    if (s.mode === 'country' && s.trail[2] === label) { this.memory.country = iso; return new Report('pays', true, `déjà sur ${label}`); }
+    // Le fil d'Ariane est dans la langue du site (« Hungary » sur un téléphone en anglais) : on compare les pays, pas les noms.
+    const here = (st) => st.mode === 'country' && !!st.trail[2] && (st.trail[2] === label || this.data.findCountry(st.trail[2]) === iso);
+    if (here(s)) { this.memory.country = iso; return new Report('pays', true, `déjà sur ${label}`); }
     if (!(s.mode === 'continent' && this.continentOfTrail(s) === country.continent)) {
       const r = await this.goContinent(country.continent);
       if (!r.ok) return new Report('pays', false, `continent non atteint : ${r.detail}`);
@@ -634,7 +642,7 @@ export class SanctiMaps {
     await this.point(point);
     await this.transition(() => this.tap(...point));
     s = this.snapshot();
-    const ok = s.mode === 'country' && s.trail[2] === label;
+    const ok = here(s);
     if (ok) Object.assign(this.memory, { country: iso, continent: country.continent, place: null });
     return new Report('pays', ok, `${s.trail.join(' › ')}${s.hint ? ' — ' + s.hint : ''}`);
   }
@@ -678,7 +686,7 @@ export class SanctiMaps {
     if (tab === 'jeux' && this.q('#panel.is-open .jeux .jeux__retour')) {
       await this.click(this.q('#panel.is-open .jeux .jeux__retour')); await this.clock.wait(400); return;
     }
-    const VIEW = { search: '.search', daily: '.daily', jeux: '.jeux', add: 'form.add', settings: '.settings-view' };
+    const VIEW = { search: '.search', daily: '.daily', jeux: '.jeux', add: 'form.add', settings: '.settings-view', bible: '.bible' };
     const panel = this.q('#panel');
     const here = tab === 'menu' ? panel.classList.contains('is-menu') : !!panel.querySelector(VIEW[tab]);
     if (panel.classList.contains('is-open') && here && (tab === 'menu' || !panel.classList.contains('is-menu'))) return;
@@ -689,6 +697,37 @@ export class SanctiMaps {
     await this.waitFor('panneau', () => panel.querySelector(VIEW[tab]), 5000);
     await this.clock.wait(400);
   }
+  /**
+   * Montrer une partie de l'application : le saint du jour, la Bible, la
+   * recherche, l'ajout d'une fiche, les jeux (ou un jeu précis : quiz, chaîne
+   * de saints, « Qui est-ce ? »), les réglages, ou la lettre quotidienne
+   * (l'inscription, dans les réglages : la souris la désigne, sans quitter la carte).
+   */
+  async showSection(section) {
+    const game = /^jeu-(quiz|chaine|qui)$/.exec(section || '');
+    const tab = game ? 'jeux' : section === 'lettre' ? 'settings' : section;
+    if (!['daily', 'bible', 'search', 'add', 'jeux', 'settings'].includes(tab)) return new Report('partie', false, `partie inconnue : ${section}`);
+    // Une fiche restée ouverte (le saint du jour) ne doit pas cacher la partie suivante.
+    if (this.snapshot().ficheOpen) await this.closeProfile();
+    await this.openTab(tab);
+    if (game) {
+      const btn = this.D.querySelectorAll('#panel .jeux__jeu')[{ quiz: 0, chaine: 1, qui: 2 }[game[1]]];
+      if (!btn) return new Report('jeu', false, 'jeu introuvable');
+      await this.click(btn); await this.clock.wait(700);
+      return new Report('jeu', true, btn.querySelector('.menu__name')?.textContent.trim() || game[1]);
+    }
+    if (section === 'lettre') {
+      const link = this.q('#panel a[href*="lettre/"]');
+      if (!link) return new Report('lettre', false, 'inscription à la lettre introuvable');
+      link.scrollIntoView({ block: 'center' });
+      await this.clock.wait(400);
+      await this.point(link, { press: false });
+      await this.clock.wait(500);
+      return new Report('lettre', true, 'la lettre quotidienne');
+    }
+    return new Report('partie', true, tab);
+  }
+
   async type(input, text) {
     await this.point(input);
     input.focus(); input.value = ''; input.dispatchEvent(new this.W.Event('input', { bubbles: true }));

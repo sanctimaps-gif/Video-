@@ -11,7 +11,7 @@
 // assemblé à la fin à partir de ces images, par ``encodeJob``.
 import { createContext, destroyContext, domToCanvas } from './vendor/modern-screenshot.mjs';
 import { ArrayBufferTarget, Muxer } from './vendor/mp4-muxer.mjs';
-import { audioConfig, encodeAudio, soundtrack } from './son.js';
+import { audioConfig, encodeAudio, placeClips, soundtrack } from './son.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK = 'http://www.w3.org/1999/xlink';
@@ -87,8 +87,16 @@ export class FrameRenderer {
    * ``light`` : mode allégé, pour un téléphone à court de mémoire — le calque
    * d'interface (la « photo » de la page) est pris à demi-résolution.
    */
-  constructor(iframe, { width, height, fps = 30, store, skip = 0, thumbAt = 0, quality = 0.86, light = false }) {
-    this.iframe = iframe; this.width = width; this.height = height; this.fps = fps; this.light = light;
+  /**
+   * ``maxFrames`` : plafond de la vidéo. Au-delà, plus aucune image n'est
+   * filmée et ``onLimit()`` prévient le studio, qui arrête le scénario : la
+   * vidéo se termine toujours, même si une action traîne.
+   */
+  constructor(iframe, { width, height, fps = 30, store, skip = 0, thumbAt = 0, quality = 0.86, light = false, maxFrames = Infinity }) {
+    this.iframe = iframe; this.width = width; this.height = height; this.fps = fps; this.light = light; this.maxFrames = maxFrames;
+    // Mémoire gardée pour les images de la carte (en caractères de data: URL).
+    this.imageBudget = light ? 10e6 : 24e6; this.imageChars = 0;
+    this.mapDirty = true; this.mapAge = 0; this.mapRenders = 0;
     this.store = store; this.skip = skip; this.quality = quality; this.batch = []; this.bytes = 0;
     this.canvas = document.createElement('canvas');
     this.canvas.width = width; this.canvas.height = height;
@@ -103,11 +111,11 @@ export class FrameRenderer {
     this.scale = this.width / D.documentElement.clientWidth;
     this.overlayScale = this.scale * (this.light ? 0.5 : 1);
     // Tout changement hors de la carte rend le calque d'interface périmé.
-    this.observer = new this.iframe.contentWindow.MutationObserver((list) => {
-      const svg = D.querySelector('svg.map');
-      if (list.some((m) => !svg || !svg.contains(m.target))) this.dirty = true;
-    });
-    this.observer.observe(D.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    // La carte, elle, n'est redessinée que si elle a changé (ou si un de ses
+    // parents a changé : thème, mode) : la sérialiser et la décoder à chaque
+    // image saturait la mémoire de l'iPhone, qui rechargeait alors la page.
+    this.observer = new this.iframe.contentWindow.MutationObserver((list) => this.noteMutations(list));
+    this.observer.observe(D.documentElement, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true });
     this.context = await createContext(D.documentElement, {
       width: D.documentElement.clientWidth, height: D.documentElement.clientHeight, scale: this.overlayScale,
       filter: (node) => this.keep(node),
@@ -125,6 +133,21 @@ export class FrameRenderer {
    * listes (recherche, saint du jour, « N saints ici ») peuvent compter des
    * milliers de lignes, dont seules celles visibles à l'écran sont gardées.
    */
+  noteMutations(list, overlay = true) {
+    const svg = this.D.querySelector('svg.map');
+    for (const m of list) {
+      // Les fonds rendus transparents le temps de la photo de l'interface : rien n'a changé.
+      if (this.tweaked?.has(m.target) && m.type === 'attributes' && m.attributeName === 'style') continue;
+      // Le site réécrit souvent un attribut avec la même valeur (classe, « hidden »,
+      // data-tiles à chaque tuile) : rien n'a changé à l'écran.
+      if (m.type === 'attributes' && m.target.getAttribute(m.attributeName) === m.oldValue) continue;
+      // Un repère de la carte retiré depuis (le site les recrée en se déplaçant) reste un changement de carte.
+      const inMap = svg && (svg.contains(m.target) || (!m.target.isConnected && m.target.namespaceURI === SVG_NS));
+      if (!svg || inMap || m.target.contains?.(svg)) this.mapDirty = true;
+      if (overlay && !inMap) this.dirty = true;
+    }
+  }
+
   keep(node) {
     if (node.nodeType !== 1) return true;
     if (['NOSCRIPT', 'SCRIPT', 'TEMPLATE'].includes(node.tagName) || node.matches('svg.map')) return false;
@@ -146,19 +169,36 @@ export class FrameRenderer {
    */
   async inlineImage(url, max = 0) {
     if (!url || url.startsWith('data:')) return url;
-    if (!this.images.has(url)) {
-      // Les fonds de carte déjà vus restent en mémoire, dans une limite raisonnable.
-      if (this.images.size >= 600) this.images.delete(this.images.keys().next().value);
-      this.images.set(url, (async () => {
-        try {
-          const ctrl = new AbortController(); setTimeout(() => ctrl.abort(), 6000);
-          const blob = await (await fetch(url, { mode: 'cors', signal: ctrl.signal })).blob();
-          if (max) { const small = await shrink(blob, max); if (small) return small; }
-          return await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(null); fr.readAsDataURL(blob); });
-        } catch { return null; }
-      })());
+    const hit = this.images.get(url);
+    if (hit) {
+      // Le plus récemment utilisé passe en fin de file : les plus anciens partent d'abord.
+      this.images.delete(url); this.images.set(url, hit);
+      return hit.data;
     }
-    return this.images.get(url);
+    const entry = { size: 0 };
+    // Une image arrivée après le dessin de la carte : la carte est redessinée avec elle.
+    const arrived = (data) => { if (data && entry.missed) this.mapDirty = true; return data; };
+    entry.data = (async () => {
+      try {
+        const ctrl = new AbortController(); setTimeout(() => ctrl.abort(), 6000);
+        const blob = await (await fetch(url, { mode: 'cors', signal: ctrl.signal })).blob();
+        let data = max ? await shrink(blob, max) : null;
+        if (!data) data = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(null); fr.readAsDataURL(blob); });
+        if (data && this.images.get(url) === entry) { entry.size = data.length; this.imageChars += data.length; this.trimImages(); }
+        return data;
+        // Un échec reste noté (null) : la même tuile n'est pas redemandée à chaque image.
+      } catch { return null; }
+    })().then(arrived);
+    this.images.set(url, entry);
+    return entry.data;
+  }
+
+  /** Les fonds de carte déjà vus restent en mémoire, dans une limite de taille (et non de nombre). */
+  trimImages() {
+    for (const [key, e] of this.images) {
+      if (this.imageChars <= this.imageBudget || this.images.size <= 40) break;
+      this.images.delete(key); this.imageChars -= e.size;
+    }
   }
 
   styleFor(el, sig, win) {
@@ -197,12 +237,20 @@ export class FrameRenderer {
     const root = `${D.documentElement.dataset.theme || ''}|${host.dataset.mode}|${host.className}|${D.documentElement.dataset.tiles || ''}`;
     // Images de la carte (fonds, portraits) : recopiées en data: d'abord, car un
     // SVG dessiné comme image ne peut rien charger lui-même.
+    // Une image lente (fond OpenStreetMap, portrait) ne retient pas l'image de
+    // la vidéo plus de 1,2 s : elle est dessinée sans, puis la carte est
+    // redessinée dès qu'elle arrive. Les tuiles que la page n'a pas encore
+    // affichées ne sont pas demandées.
     const hrefs = new Map();
+    const deadline = new Promise((r) => setTimeout(r, 1200, undefined));
     await Promise.all([...svg.querySelectorAll('image')].map(async (el) => {
       const href = el.getAttribute('href') || el.getAttributeNS(XLINK, 'href');
       if (!href) return;
       if (href.startsWith('data:')) { hrefs.set(el, href); return; }
-      const data = await this.inlineImage(new URL(href, D.baseURI).href, el.classList.contains('tile') ? 0 : 128);
+      if (el.classList.contains('tile') && !el.classList.contains('is-loaded')) return;
+      const url = new URL(href, D.baseURI).href;
+      const data = await Promise.race([this.inlineImage(url, el.classList.contains('tile') ? 0 : 128), deadline]);
+      if (data === undefined) { const e = this.images.get(url); if (e) e.missed = true; }
       hrefs.set(el, data || null);
     }));
     // Puis la carte est écrite en texte directement depuis la page, sans copie
@@ -269,16 +317,19 @@ export class FrameRenderer {
       this.dirty = false;
       // Les fonds placés derrière la carte ne doivent pas la recouvrir.
       const saved = [];
-      for (const sel of TRANSPARENT) for (const el of D.querySelectorAll(sel)) { saved.push([el, el.style.background]); el.style.background = 'transparent'; }
+      this.noteMutations(this.observer.takeRecords(), false);
+      this.tweaked = new Set();
+      for (const sel of TRANSPARENT) for (const el of D.querySelectorAll(sel)) { saved.push([el, el.style.background]); this.tweaked.add(el); el.style.background = 'transparent'; }
       try {
-        this.observer.takeRecords();
         const t0 = performance.now();
         this.overlay = await domToCanvas(this.context);
         this.overlayMs += performance.now() - t0; this.overlayRenders += 1;
         this.backup('goodOverlay', this.overlay);
       } finally {
         for (const [el, bg] of saved) el.style.background = bg;
-        this.observer.takeRecords();
+        // Ce qui a bougé pendant la photo : la carte le saura ; l'interface, comme avant, non.
+        this.noteMutations(this.observer.takeRecords(), false);
+        this.tweaked = null;
       }
     }
     this.ctx.drawImage(this.overlay, 0, 0, this.width, this.height);
@@ -297,7 +348,9 @@ export class FrameRenderer {
 
   async renderOne() {
     // Reprise : ces images sont déjà sur l'appareil ; le temps avance seulement.
-    if (this.frames < this.skip) { this.frames += 1; this.dirty = true; return; }
+    if (this.frames < this.skip) { this.frames += 1; this.dirty = true; this.mapDirty = true; return; }
+    // Plafond atteint : la vidéo est assez longue, on ne filme plus rien.
+    if (this.frames >= this.maxFrames) { if (!this.limited) { this.limited = true; this.onLimit?.(); } return; }
     // Une image ratée (page suspendue au mauvais moment) est refaite au retour.
     for (let attempt = 0; ; attempt++) {
       try { await this.drawFrame(); break; } catch (e) {
@@ -315,7 +368,8 @@ export class FrameRenderer {
       try { blob = await toJpeg(this.canvas, this.quality); } catch (e) {
         if (k >= 3) throw e;
         for (const c of [this.goodMap, this.goodOverlay]) if (c) { c.width = 0; c.height = 0; }
-        this.goodMap = this.goodOverlay = null;
+        this.goodMap = this.goodOverlay = null; this.mapDirty = true;
+        this.images.clear(); this.imageChars = 0;
         this.onWarn?.(`Image ${this.frames} — enregistrement refusé (${e.message}), nouvel essai`);
         await new Promise((r) => setTimeout(r, 300 * (k + 1)));
       }
@@ -333,15 +387,24 @@ export class FrameRenderer {
    * mieux qu'un rendu qui repart de zéro. Seul un échec qui dure (4 s) arrête.
    */
   async drawFrame() {
-    this.ctx.fillStyle = this.seaColor(); this.ctx.fillRect(0, 0, this.width, this.height);
     const t0 = performance.now();
-    try {
-      await this.drawMap();
-      this.backup('goodMap', this.canvas);
-      this.mapFails = 0;
-    } catch (e) {
-      this.trouble('carte', e, 'mapFails');
-      if (this.goodMap) this.ctx.drawImage(this.goodMap, 0, 0);
+    // Carte inchangée depuis l'image précédente : on reprend celle-ci telle quelle.
+    // Par sécurité, elle est tout de même redessinée toutes les 2 s.
+    if (this.goodMap && !this.mapDirty && this.mapAge < this.fps * 2 && !this.mapAnimating()) {
+      this.ctx.drawImage(this.goodMap, 0, 0); this.mapAge += 1;
+    } else {
+      this.ctx.fillStyle = this.seaColor(); this.ctx.fillRect(0, 0, this.width, this.height);
+      // Remis à zéro avant le dessin : un changement survenu pendant compte pour l'image suivante.
+      this.mapDirty = false; this.mapAge = 0;
+      try {
+        await this.drawMap();
+        this.backup('goodMap', this.canvas);
+        this.mapFails = 0; this.mapRenders += 1;
+      } catch (e) {
+        this.mapDirty = true;
+        this.trouble('carte', e, 'mapFails');
+        if (this.goodMap) this.ctx.drawImage(this.goodMap, 0, 0);
+      }
     }
     this.mapMs += performance.now() - t0;
     try {
@@ -353,7 +416,17 @@ export class FrameRenderer {
       if (this.goodOverlay) this.ctx.drawImage(this.goodOverlay, 0, 0, this.width, this.height);
     }
     this.drawCaption();
+    this.drawSubtitle();
     this.drawCursor();
+  }
+
+  /** Une animation CSS en cours sur la carte (repère qui pulse, fondu) : elle change sans toucher au DOM. */
+  mapAnimating() {
+    const svg = this.D.querySelector('svg.map'); if (!svg) return true;
+    return !!this.D.getAnimations?.().some((a) => {
+      const target = a.effect?.target; if (!target || !svg.contains(target)) return false;
+      const p = a.effect?.getComputedTiming().progress; return p != null;
+    });
   }
 
   /** Copie de secours d'un calque réussi (une seule toile par calque, réutilisée). */
@@ -415,7 +488,8 @@ export class FrameRenderer {
   drawCaption() {
     const c = this.cap; if (!c) return;
     const fade = Math.round(this.fps * 0.4);
-    const a = Math.min(1, (this.frames - c.from + 1) / fade, (c.to - this.frames) / fade);
+    // Le texte d'accroche est là dès la première image (pas de fondu d'entrée).
+    const a = Math.min(1, c.instant ? 1 : (this.frames - c.from + 1) / fade, (c.to - this.frames) / fade);
     if (a <= 0) return;
     const ctx = this.ctx, W = this.width, H = this.height, u = Math.min(W, H) / 1080, wide = W > H;
     const pad = 26 * u, maxW = W * (wide ? 0.5 : 0.84);
@@ -450,6 +524,48 @@ export class FrameRenderer {
     ctx.restore();
   }
 
+  /**
+   * Sous-titres de la voix off, pour ceux qui regardent sans le son : la phrase
+   * de la scène, découpée en morceaux de quelques mots, chacun affiché le temps
+   * qu'il est dit (au prorata de ses mots sur la durée de la phrase lue).
+   */
+  setSubtitle(text, seconds) {
+    const w = String(text || '').trim().split(/\s+/).filter(Boolean);
+    if (!w.length || !seconds) { this.sub = null; return; }
+    const chunks = []; let cur = [];
+    for (const word of w) {
+      cur.push(word);
+      // Un morceau s'arrête à la ponctuation forte, ou vers 6 mots — jamais sur un petit mot
+      // (« son », « le », « de »…) qui annonce la suite.
+      const small = /^(le|la|les|l'|un|une|des|du|de|d'|son|sa|ses|ce|cette|à|au|aux|et|en|par|pour|qui|que|il|elle|ne|se|sur|dans)$/i.test(word);
+      if (/[.!?…:;]$/.test(word) || (cur.length >= 6 && !small) || cur.length >= 8 || (cur.length >= 4 && /,$/.test(word))) { chunks.push(cur); cur = []; }
+    }
+    if (cur.length) chunks.push(cur);
+    const per = seconds * this.fps / w.length;
+    let at = this.frames;
+    this.sub = chunks.map((c) => { const from = at; at += Math.max(1, Math.round(c.length * per)); return { text: c.join(' '), from, to: at }; });
+  }
+
+  drawSubtitle() {
+    const c = this.sub?.find((x) => this.frames >= x.from && this.frames < x.to); if (!c) return;
+    const ctx = this.ctx, W = this.width, H = this.height, u = Math.min(W, H) / 1080, wide = W > H;
+    const size = Math.round((wide ? 46 : 58) * u);
+    ctx.save();
+    ctx.font = `800 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    // Deux lignes au plus, au centre (hors des bords où l'application place ses boutons).
+    const maxW = W * (wide ? 0.7 : 0.82), lines = []; let line = '';
+    for (const word of c.text.split(' ')) { const next = line ? `${line} ${word}` : word; if (ctx.measureText(next).width > maxW && line) { lines.push(line); line = word; } else line = next; }
+    if (line) lines.push(line);
+    const lh = size * 1.22, y0 = H * (wide ? 0.84 : 0.7) - ((lines.length - 1) * lh) / 2;
+    const bw = Math.min(W * 0.92, Math.max(...lines.map((l) => ctx.measureText(l).width)) + size * 1.1), bh = lines.length * lh + size * 0.5;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(W / 2 - bw / 2, y0 - lh / 2 - size * 0.25, bw, bh, 14 * u) : ctx.rect(W / 2 - bw / 2, y0 - lh / 2 - size * 0.25, bw, bh); ctx.fill();
+    ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.14; ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)'; ctx.fillStyle = '#fff';
+    lines.forEach((l, i) => { ctx.strokeText(l, W / 2, y0 + i * lh); ctx.fillText(l, W / 2, y0 + i * lh); });
+    ctx.restore();
+  }
+
   /** Range les dernières images (et la vignette) : au pire 15 images perdues si la page est fermée. */
   async flush() {
     if (!this.batch.length) return;
@@ -473,7 +589,7 @@ export class FrameRenderer {
     this.release();
     const drawn = Math.max(1, this.frames - this.skip);
     return { frames: this.frames, thumb: this.thumb ? await this.thumb : null, bytes: this.bytes,
-      stats: { mapMs: this.mapMs / drawn, overlayMs: this.overlayMs / Math.max(1, this.overlayRenders), overlayRenders: this.overlayRenders } };
+      stats: { mapMs: this.mapMs / drawn, mapRenders: this.mapRenders, limited: !!this.limited, overlayMs: this.overlayMs / Math.max(1, this.overlayRenders), overlayRenders: this.overlayRenders } };
   }
 
   abort() { this.observer?.disconnect(); try { destroyContext(this.context); } catch { /* jamais créé */ } this.release(); }
@@ -481,7 +597,7 @@ export class FrameRenderer {
   /** Rend la mémoire des toiles tout de suite (Safari les garde sinon longtemps). */
   release() {
     for (const c of [this.canvas, this.overlayCanvas, this.goodMap, this.goodOverlay]) if (c) { c.width = 0; c.height = 0; }
-    this.images.clear(); this.styleCache.clear(); this.overlay = null;
+    this.images.clear(); this.imageChars = 0; this.styleCache.clear(); this.overlay = null;
   }
 }
 
@@ -493,18 +609,33 @@ export class FrameRenderer {
  */
 export async function encodeJob(library, job, onProgress = () => {}) {
   const { width, height, fps } = job; const n = job.frames;
+  // Vidéo filmée plus longue que la durée demandée : une image sur k est
+  // gardée (accéléré régulier), pour durer exactement ce qui a été demandé.
+  // Avec une voix off IA, jamais d'accéléré : la voix donne le rythme.
+  const clips = (job.voiceClips || []).filter((c) => c.blob);
+  let out = job.target && !clips.length ? Math.max(1, Math.min(n, Math.round(job.target * fps))) : n;
   const picked = await pickCodec(width, height, fps);
   if (!picked) throw new Error("ce navigateur ne sait pas encoder de vidéo");
   // Le son (musique composée, voix off) : calculé à la durée exacte des images.
   let sound = null, aconf = null, soundNote = '';
-  if (job.music || job.voice) {
+  if (job.music || job.voice || clips.length) {
     aconf = await audioConfig();
     if (!aconf) soundNote = 'ce navigateur ne sait pas encoder le son : vidéo muette';
     else {
-      try { sound = await soundtrack(n / fps, { music: !!job.music, voiceBlob: job.voice || null, sampleRate: aconf.sampleRate }); }
-      catch (e) { soundNote = `son non calculé (${e.message}) : vidéo muette`; sound = null; }
+      try {
+        let placed = null;
+        if (clips.length) {
+          // Chaque phrase au moment où sa scène commence dans la vidéo.
+          placed = await placeClips(clips.map((c) => ({ blob: c.blob, start: (job.shotStarts?.[c.id] ?? 0) / fps })), aconf.sampleRate);
+          // La voix finit après la dernière image : celle-ci reste à l'écran jusqu'à la fin de la phrase.
+          out = Math.max(out, Math.ceil((placed.end + 0.6) * fps));
+        }
+        sound = await soundtrack(out / fps, { music: !!job.music, voiceBlob: clips.length ? null : job.voice || null, voice: placed?.voice || null, sampleRate: aconf.sampleRate });
+      } catch (e) { soundNote = `son non calculé (${e.message}) : vidéo muette`; sound = null; }
     }
   }
+  // Accéléré : une image sur k ; voix plus longue que les images : la dernière image est répétée.
+  const source = (k) => (out < n ? Math.floor(k * n / out) : Math.min(n - 1, k));
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: picked.mux, width, height, frameRate: fps },
     ...(sound ? { audio: { codec: aconf.mux, numberOfChannels: 2, sampleRate: aconf.sampleRate } } : {}),
     fastStart: 'in-memory' });
@@ -513,22 +644,21 @@ export async function encodeJob(library, job, onProgress = () => {}) {
   encoder.configure(picked.config);
   let last = null;
   try {
-    for (let from = 0; from < n; from += 30) {
-      const blobs = await library.frames(job.id, from, Math.min(n, from + 30));
-      for (let k = 0; k < blobs.length; k++) {
-        if (failure) throw failure;
-        const i = from + k;
-        // Une image manquante (page fermée entre deux rangements) : on répète la précédente.
-        if (blobs[k]) { last?.close(); last = await createImageBitmap(blobs[k]); }
-        if (!last) continue;
-        const frame = new VideoFrame(last, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
-        encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
-        frame.close();
-        while (encoder.encodeQueueSize > 4 && !failure) {
-          await new Promise((r) => { encoder.addEventListener?.('dequeue', r, { once: true }); setTimeout(r, 50); });
-        }
-        if (i % 15 === 0) onProgress(i, n);
+    let from = -1, blobs = [], shown = -1;
+    for (let i = 0; i < out; i++) {
+      if (failure) throw failure;
+      const src = source(i);
+      if (src >= from + blobs.length || src < from) { from = src; blobs = await library.frames(job.id, from, Math.min(n, from + 30)); }
+      // Une image manquante (page fermée entre deux rangements) : on répète la précédente.
+      if (src !== shown && blobs[src - from]) { last?.close(); last = await createImageBitmap(blobs[src - from]); shown = src; }
+      if (!last) continue;
+      const frame = new VideoFrame(last, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+      encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+      frame.close();
+      while (encoder.encodeQueueSize > 4 && !failure) {
+        await new Promise((r) => { encoder.addEventListener?.('dequeue', r, { once: true }); setTimeout(r, 50); });
       }
+      if (i % 15 === 0) onProgress(i, out);
     }
     await encoder.flush();
     if (failure) throw failure;
@@ -540,7 +670,7 @@ export async function encodeJob(library, job, onProgress = () => {}) {
     last?.close();
     try { encoder.close(); } catch { /* déjà fermé */ }
   }
-  onProgress(n, n);
-  return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', type: 'video/mp4', seconds: n / fps, codec: picked.mux,
-    sound: sound ? [job.music && 'musique', job.voice && 'voix off'].filter(Boolean).join(' + ') : '', soundNote };
+  onProgress(out, out);
+  return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', type: 'video/mp4', seconds: out / fps, codec: picked.mux,
+    sound: sound ? [job.music && 'musique', clips.length ? 'voix off IA' : job.voice && 'voix off'].filter(Boolean).join(' + ') : '', soundNote };
 }
