@@ -195,7 +195,7 @@ export class Planner {
       case 'open_saint': { const q = p.resolved || p.query; return !q || String(q).startsWith('@') ? "Fiche d'un saint" : `Fiche : ${q}`; }
       case 'century_filter': return `Saints du ${p.century}e siècle`;
       case 'calendar': return `Calendrier : ${p.day}`;
-      case 'open_apparition': return `Apparition : ${p.name}`;
+      case 'open_apparition': return `${p.scope === 'miracles' ? 'Miracle' : 'Apparition'} : ${p.name}`;
       case 'pan': return `Déplacement vers le ${{ north: 'nord', south: 'sud', east: 'est', west: 'ouest' }[p.direction] || p.direction}`;
       case 'zoom_in': return p.factor && p.factor !== 2 ? `Zoom avant ×${p.factor}` : 'Zoom avant';
       case 'search_list': return `Recherche : ${p.query}`;

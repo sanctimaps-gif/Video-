@@ -1155,10 +1155,11 @@ export class SanctiMaps {
     this.memory.mode = corpus;
     return new Report(`mode ${label.toLowerCase()}`, ok, this.q('.legend')?.textContent.trim().slice(0, 100) || '');
   }
-  async openApparition(name) {
-    if (!name) { await this.setCorpus('apparitions'); return this.openNearestMarker(); }
-    const results = await this.search(name, 'apparitions');
-    if (!results.length) return new Report('apparition', false, `aucune apparition pour « ${name} »`);
+  /** Une apparition (ou un miracle, ``scope`` = 'miracles') trouvée par la recherche. */
+  async openApparition(name, scope = 'apparitions') {
+    if (!name) { await this.setCorpus(scope); return this.openNearestMarker(); }
+    const results = await this.search(name, scope);
+    if (!results.length) return new Report(scope === 'miracles' ? 'miracle' : 'apparition', false, `rien pour « ${name} »`);
     const r = await this.openResult(await this.best(name, results));
     await this.closePanel(); await this.stabilize();
     return r;
