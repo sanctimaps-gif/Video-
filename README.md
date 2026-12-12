@@ -12,7 +12,9 @@ On écrit ce qu'on veut voir (« Crée une vidéo de 45 secondes sur saint Louis
 phrase en commandes dans l'ordre : il
 
 1. **comprend** la demande : sujet, saint (le plus documenté en cas d'homonymes), pays, villes,
-   lieux voulus (fondations, mort, sépulture…), durée (45 s par défaut), format, ton, début et
+   lieux voulus (fondations, mort, sépulture…), durée (sans durée demandée : choisie selon le type de vidéo — ~20–30 s pour le saint du jour,
+   25–60 s pour un saint selon le nombre de ses lieux, plus courte si on dit « courte », plus longue
+   si « détaillée » — jamais la même d'une vidéo à l'autre), format, ton, début et
    fin souhaités, et ce qui n'est pas faisable (musique, voix off, 3D) ;
 2. **raisonne** (« Réflexion du réalisateur ») : où commencer, quels lieux comptent d'après les
    données de SanctiMaps (`lieux.json` : naissance, fondation, mort, sépulture…), quelle
@@ -155,6 +157,9 @@ dans Photos sans ce geste). Il n'y a pas de serveur : la vidéo est calculée pa
   Les boutons qui feraient sortir de la vidéo (téléchargement, autorisation du téléphone,
   installation, compte, envoi d'une proposition) ne sont jamais pressés. Chaque chargement de
   la carte repart des réglages par défaut du site.
+* **Nombre de scènes adapté à la durée** : plus la vidéo est longue, plus il y a d'arrêts (jusqu'à
+  9 lieux de vie, plusieurs villes d'un pays, 2 ou 3 saints du jour, apparitions ou miracles, un
+  second saint du pays, ses contemporains).
 * **Jamais plus de 2 s sur le même plan** : pendant le rendu, une caméra virtuelle surveille
   l'image ; si la carte et l'interface restent quasi identiques 1,5 s, elle coupe vers un autre
   cadrage (gros plan, plan large, décalage haut/bas, transition de 0,2 s), et chaque plan avance

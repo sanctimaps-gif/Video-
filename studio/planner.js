@@ -99,7 +99,7 @@ export class Planner {
     return found;
   }
   static saintNames(clause) {
-    const names = [...clause.matchAll(/\b(?:saint|sainte|bienheureux|bienheureuse)\s+([A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+(?:\s+(?:de|d’|d'|du|la|le)?\s*[A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+)*)/g)].map((m) => m[1]);
+    const names = [...clause.matchAll(/\b(?:[Ss]aint|[Ss]ainte|[Bb]ienheureux|[Bb]ienheureuse)\s+([A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+(?:\s+(?:de|d’|d'|du|la|le)?\s*[A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+)*)/g)].map((m) => m[1]);
     names.push(...[...clause.matchAll(/\bfiche (?:de|du|d’|d')\s*([A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+(?:\s+[A-ZÉÈ][\wàâçéèêëîïôûùüÿœ'’-]+)*)/g)].map((m) => m[1]));
     return names;
   }

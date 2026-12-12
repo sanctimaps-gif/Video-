@@ -244,14 +244,6 @@ export class Realisateur {
       brief.appTour = true;
     }
     if (brief.sections.length && !brief.sections.every((k) => k === 'daily')) brief.calendar = null;
-    // Sans durée demandée, une présentation de l'application reste courte : ~10 s par partie (le guide : pas plus long que nécessaire).
-    if (!brief.targetGiven && brief.sections.length && !brief.saints.length) {
-      const scenes = brief.sections.length + (brief.sections.length === 1 && brief.sections[0] === 'jeux' ? 1 : 0);
-      brief.target = Math.min(45, Math.max(24, 14 + 12 * scenes));
-    }
-
-    // Apparitions ou miracles sans durée demandée : peu de scènes, une vidéo courte.
-    if (!brief.targetGiven && !brief.saints.length && (brief.apparitions || brief.miracles) && !brief.sections.length) brief.target = 30;
 
     // Rien de nommé (ni saint, ni lieu, ni siècle…) : on interprète la demande
     // avec les données du site (patronage, rôle, époque, prénom, mots de la fiche).
@@ -424,6 +416,43 @@ export class Realisateur {
     return { action: 'press', params: { label: cap(label) } };
   }
 
+  /**
+   * La durée d'une vidéo sans durée demandée : jamais la même, adaptée à ce qu'on
+   * montre (un saint du jour se dit vite, une vie riche en lieux prend plus de
+   * temps) et aux mots de la demande (« courte », « détaillée »).
+   */
+  pickDuration(brief, lieux = []) {
+    const t = fold(brief.request);
+    const r = this.rand();
+    const span = (a, b) => a + (b - a) * r;
+    let d;
+    switch (brief.focus) {
+      case 'saint': d = 22 + 5 * Math.min(7, lieux.length) + span(-3, 6); break;
+      case 'calendar': d = span(18, 30); break;
+      case 'apparitions': case 'miracles': d = span(20, 42); break;
+      case 'century': d = span(22, 38); break;
+      case 'place': d = brief.countries.length || brief.places.length ? span(28, 50) : span(20, 32); break;
+      case 'sections': {
+        const n = brief.sections.length + (brief.sections.length === 1 && brief.sections[0] === 'jeux' ? 1 : 0);
+        d = Math.min(48, 8 + 10 * n) + span(-2, 4); break;
+      }
+      case 'commands': d = span(15, 30); break;
+      default: d = span(20, 38);
+    }
+    if (/\b(courte?s?|rapides?|express|flash|teaser|breve?s?|en bref|petite video)\b/.test(t)) d = Math.min(d, span(12, 20));
+    else if (/\b(longue?s?|detaillee?s?|complete?s?|en detail|approfondie?s?|tout savoir|documentaire)\b/.test(t)) {
+      brief.wants.long = true;
+      // Plus long, mais pas plus que la matière : une vie avec peu de lieux ne tient pas 75 s.
+      d = Math.max(d * 1.5, brief.focus === 'saint' ? Math.min(span(55, 75), 40 + 6 * lieux.length) : span(55, 75));
+    }
+    return Math.round(Math.min(90, Math.max(10, d)));
+  }
+
+  /** Combien de lieux montrer : plus la vidéo est longue, plus il y a d'arrêts (et donc de scènes). */
+  lieuxMax(brief, V) {
+    return Math.max(1, Math.min(9, Math.round((brief.target || 30) / 7) + (V.lieuxMax - 4)));
+  }
+
   // ===================================================== 2. raisonner
 
   /** La réflexion du réalisateur, question par question, avec ses réponses. */
@@ -434,6 +463,8 @@ export class Realisateur {
     const focus = S ? 'saint' : brief.sections?.length && !brief.calendar ? 'sections' : brief.apparitions ? 'apparitions' : brief.miracles ? 'miracles' : brief.calendar ? 'calendar' : brief.century ? 'century'
       : (brief.places.length || brief.countries.length || brief.continents.length) ? 'place' : brief.explicit.length ? 'commands' : 'default';
     brief.focus = focus;
+    // Sans durée demandée : une durée adaptée au type de vidéo et à la matière disponible.
+    if (!brief.targetGiven) brief.target = this.pickDuration(brief, lieux);
     const subject = S ? `${nameOf(S)} (${lifespan(S)})${titlesOf(S).length ? ', ' + titlesOf(S).join(', ') : ''}`
       : focus === 'place' ? (brief.places[0]?.name || (brief.countries[0] && this.data.countryName(brief.countries[0])) || CONTINENT_LABEL[brief.continents[0]])
         : focus === 'calendar' ? `les saints fêtés ${brief.calendar.day === "aujourd'hui" ? "aujourd'hui" : brief.calendar.day === 'demain' ? 'demain' : 'le ' + brief.calendar.day}`
@@ -503,6 +534,11 @@ export class Realisateur {
 
   // ===================================================== 3. storyboard
 
+  /** Combien d'exemples montrer : 1, puis un de plus tous les ``step`` secondes (``max`` au plus). */
+  extraCount(brief, from, max, step = 8) { return Math.max(1, Math.min(max, 1 + Math.floor(((brief.target || 30) - from) / step))); }
+  /** ``n`` éléments différents d'une liste, au hasard. */
+  pickSome(list, n) { return list.map((x) => [this.rand(), x]).sort((a, b) => a[0] - b[0]).slice(0, n).map((x) => x[1]); }
+
   scene(action, params, o = {}) {
     return { action, params: params || {}, purpose: o.purpose || '', priority: o.priority ?? 2, weight: o.weight ?? 1,
       transition: o.transition || (MOTION.has(action) ? 'mouvement fluide' : 'continu'), caption: o.caption || null,
@@ -537,30 +573,45 @@ export class Realisateur {
         caption: { title: `${brief.century}e siècle`, sub: home ? `Les saints de ${this.data.countryName(home)}` : 'Les saints de ce siècle' } });
       add('open_list_item', { index: 0 }, { purpose: 'Un saint de ce siècle', priority: 1, weight: 0.8 });
       add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
+      for (let k = 1; k < this.extraCount(brief, 26, 3); k++) {
+        add('century_filter', { century: brief.century, country: home }, { purpose: 'Retour à la liste du siècle', priority: 3, weight: 0.4 });
+        add('open_list_item', { index: k }, { purpose: 'Un autre saint de ce siècle', priority: 3, weight: 0.8 });
+        add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 3, weight: 2, minimum: 4 * V.reading });
+      }
     } else if (brief.focus === 'calendar') {
       add('calendar', { day: brief.calendar.day }, { purpose: 'Les saints du jour', priority: 1, weight: 1.2,
         caption: { title: brief.calendar.day === "aujourd'hui" ? "Fêtés aujourd'hui" : brief.calendar.day === 'demain' ? 'Fêtés demain' : `Fêtés le ${brief.calendar.day}`, sub: 'Calendrier des saints' } });
       add('open_list_item', { index: 0 }, { purpose: 'Le premier saint de la liste', priority: 1, weight: 0.8 });
       add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
+      for (let k = 1; k < this.extraCount(brief, 24, 3); k++) {
+        add('calendar', { day: brief.calendar.day }, { purpose: 'Retour au calendrier', priority: 3, weight: 0.4 });
+        add('open_list_item', { index: k }, { purpose: 'Un autre saint fêté ce jour-là', priority: 3, weight: 0.8 });
+        add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 3, weight: 2, minimum: 4 * V.reading });
+      }
       add('close_panel', {}, { purpose: 'Retour à la carte', priority: 2, weight: 0.3 });
     } else if (brief.focus === 'apparitions') {
       add('apparitions_on', {}, { purpose: 'Le corpus des apparitions', priority: 1, weight: 0.8, caption: { title: 'Les apparitions', sub: 'SanctiMaps' } });
       if (home) this.approach(add, V, cont, home, false);
       // Le lieu demandé, sinon une apparition célèbre (au hasard : chaque vidéo en montre une autre).
       const FAMOUS = ['Lourdes', 'Fatima', 'Guadalupe', 'Rue du Bac', 'La Salette', 'Pontmain'];
-      const name = brief.places[0]?.name || FAMOUS[Math.floor(this.rand() * FAMOUS.length)];
-      add('open_apparition', { name }, { purpose: `Une apparition : ${name}`, priority: 1, weight: 1,
-        narration: `Parmi elles, ${name}.` });
-      add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
+      // Plus la vidéo est longue, plus on en visite (jusqu'à 3), jamais deux fois la même.
+      const names = brief.places[0]?.name ? [brief.places[0].name] : this.pickSome(FAMOUS, this.extraCount(brief, 26, 3));
+      names.forEach((name, k) => {
+        add('open_apparition', { name }, { purpose: `Une apparition : ${name}`, priority: k ? 3 : 1, weight: 1,
+          narration: k ? `Et aussi ${name}.` : `Parmi elles, ${name}.` });
+        add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: k ? 3 : 1, weight: k ? 2 : 2.5, minimum: (k ? 4 : 5) * V.reading });
+      });
     } else if (brief.focus === 'miracles') {
       add('miracles_on', {}, { purpose: 'La carte des miracles', priority: 1, weight: 1, caption: { title: 'Les miracles', sub: 'Miracles eucharistiques et prodiges, sur la carte' },
         narration: 'SanctiMaps recense aussi des miracles, partout dans le monde.' });
       if (home) this.approach(add, V, cont, home, false);
       // Un miracle célèbre, trouvé par la recherche (vue du monde : aucune croix n'est assez grande pour être touchée).
       const MIRACLES = ['Lanciano', 'Bruges', 'Ferrare', 'Augsbourg'];
-      const m = brief.places[0]?.name || MIRACLES[Math.floor(this.rand() * MIRACLES.length)];
-      add('open_apparition', { name: m, scope: 'miracles' }, { purpose: `Un miracle : ${m}`, priority: 1, weight: 1, narration: `Par exemple, à ${m}.` });
-      add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: 1, weight: 2.5, minimum: 5 * V.reading });
+      const ms = brief.places[0]?.name ? [brief.places[0].name] : this.pickSome(MIRACLES, this.extraCount(brief, 26, 3));
+      ms.forEach((m, k) => {
+        add('open_apparition', { name: m, scope: 'miracles' }, { purpose: `Un miracle : ${m}`, priority: k ? 3 : 1, weight: 1, narration: k ? `Et à ${m}.` : `Par exemple, à ${m}.` });
+        add('show_profile', {}, { purpose: 'Lecture de la fiche', priority: k ? 3 : 1, weight: k ? 2 : 2.5, minimum: (k ? 4 : 5) * V.reading });
+      });
     } else if (brief.focus === 'default') {
       this.notes.push('Demande trop vague pour un sujet précis : découverte des saints de France.');
       this.approach(add, V, 'europe', 'FRA');
@@ -701,7 +752,7 @@ export class Realisateur {
     add('show_profile', {}, { purpose: 'Sa fiche', priority: 1, weight: 3, minimum: reading,
       caption: desc ? { title: nameOf(S), sub: desc } : (S.patronage?.fr ? { title: nameOf(S), sub: `Patron de : ${S.patronage.fr}` } : null),
       narration: bio.split(/(?<=\.)\s/).slice(0, 2).join(' ') || desc });
-    if (brief.wants.croises) add('show_croises', {}, { purpose: 'Les saints qu\'il a pu croiser', priority: 2, weight: 1.2,
+    if (brief.wants.croises || (brief.target >= 45 && !brief.wants.lieux)) add('show_croises', {}, { purpose: 'Les saints qu\'il a pu croiser', priority: 2, weight: 1.2,
       caption: { title: 'Ses contemporains', sub: 'Saints qu\'il a pu croiser — SanctiMaps' } });
     // Ses lieux : d'abord tous ensemble sur la carte, puis le parcours de sa vie.
     const lieuxAt = this.scenes.length;
@@ -717,7 +768,7 @@ export class Realisateur {
       const shuffle = (a) => a.map((x) => [this.rand(), x]).sort((u, v) => u[0] - v[0]).map((x) => x[1]);
       const pool = kindsOrder.map((k) => shuffle(lieux.filter((l) => l.quoi === k))).filter((g) => g.length);
       const chosen = [];
-      for (let round = 0; chosen.length < Math.min(V.lieuxMax, lieux.length); round++) for (const g of pool) if (g[round] && chosen.length < V.lieuxMax) chosen.push(g[round]);
+      for (let round = 0; chosen.length < Math.min(this.lieuxMax(brief, V), lieux.length); round++) for (const g of pool) if (g[round] && chosen.length < this.lieuxMax(brief, V)) chosen.push(g[round]);
       chosen.sort((a, b) => LIFE.indexOf(a.quoi) - LIFE.indexOf(b.quoi) || lieux.indexOf(a) - lieux.indexOf(b));
       const seen = {};
       chosen.forEach((l) => {
@@ -754,9 +805,9 @@ export class Realisateur {
     if (brief.start?.kind !== 'country') this.approach(add, V, cont, home);
     else add('open_country', { country: home }, { purpose: 'Localisation', priority: 1, weight: 0.8, caption: { title: this.data.countryName(home), sub: '' } });
     const names = brief.places.filter((p) => !p.iso || p.iso === home).map((p) => p.name);
-    if (brief.wants.tour || !names.length) for (const n of await this.data.tour(home)) if (!names.includes(n)) names.push(n);
+    if (brief.wants.tour || !names.length) for (const n of await this.data.tour(home, Math.max(3, this.lieuxMax(brief, V)))) if (!names.includes(n)) names.push(n);
     const saints = await this.data.saintsIn(home);
-    for (const [i, name] of names.slice(0, Math.max(brief.places.length, V.lieuxMax - 1)).entries()) {
+    for (const [i, name] of names.slice(0, Math.max(brief.places.length, this.lieuxMax(brief, V) - 1)).entries()) {
       const born = saints.filter((s) => fold(s.city) === fold(name));
       const famous = born.length ? await this.data.interesting(home, name) : null;
       const famousS = famous ? born.find((x) => nameOf(x) === famous) : null;
@@ -769,6 +820,17 @@ export class Realisateur {
       add('open_saint', { query: pick }, { purpose: 'Un visage du lieu', priority: 1, weight: 0.8, beat: { kind: 'saint', saintId: s?.id || null } });
       add('show_profile', {}, { purpose: 'Sa fiche', priority: 1, weight: 2.5, minimum: 6 * V.reading,
         caption: s ? { title: nameOf(s), sub: [lifespan(s), texts[s.id]?.desc?.fr].filter(Boolean).join(' · ') } : null });
+      // Une vidéo plus longue : un deuxième visage, venu d'une autre ville du pays.
+      if ((brief.target || 0) >= 40) {
+        let other = null;
+        for (const n of names.slice(1)) { const x = await this.data.interesting(home, n); if (x && x !== pick) { other = x; break; } }
+        const o = other ? (await this.data.findSaint(other))?.saint : null;
+        if (o) {
+          add('open_saint', { query: other }, { purpose: 'Un autre visage du pays', priority: 3, weight: 0.8, beat: { kind: 'saint', saintId: o.id } });
+          add('show_profile', {}, { purpose: 'Sa fiche', priority: 3, weight: 2, minimum: 4.5 * V.reading,
+            caption: { title: nameOf(o), sub: [lifespan(o), texts[o.id]?.desc?.fr].filter(Boolean).join(' · ') } });
+        }
+      }
     }
     if (brief.century) add('century_filter', { century: brief.century, country: home }, { purpose: 'Le siècle demandé', priority: 1, weight: 1.2,
       caption: { title: `${brief.century}e siècle`, sub: `Les saints de ${this.data.countryName(home)}` } });
@@ -1171,7 +1233,7 @@ export class Realisateur {
     const best = recommended(brief);
     await onStep('board-ok', `✅ ${plural(variants[best].shots.length, 'scène', 'scènes')} · 3 versions`);
     await onStep('timing', '⏱️ Optimisation du timing…');
-    await onStep('timing-ok', `✅ ${brief.target} secondes${brief.targetGiven ? '' : ' (durée par défaut)'}`);
+    await onStep('timing-ok', `✅ ${brief.target} secondes${brief.targetGiven ? '' : ' (durée adaptée au sujet)'}`);
     await onStep('check', '🔍 Vérification…');
     const checks = {};
     for (const v of Object.keys(variants)) checks[v] = await this.validate(variants[v], brief);
