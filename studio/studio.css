@@ -209,3 +209,8 @@ body.shooting .stage-wrap { border-radius: 0; height: 100dvh; }
 #el-badge { font-weight: 400; color: var(--muted); }
 .timeline .scene-voice { grid-column: 2 / 4; display: block; font-size: .82rem; color: var(--ink, inherit); font-style: italic; margin-top: 2px; }
 .timeline .scene-voice button { font-style: normal; margin-left: 6px; }
+.result .capcut { margin-top: 14px; border-top: 1px solid rgba(127,127,127,.25); padding-top: 10px; }
+.result .capcut h3 { margin: 0 0 4px; font-size: 1.05em; }
+.result .capcut label { display: block; margin: 10px 0 4px; font-weight: 600; font-size: .92em; }
+.result .capcut textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: .9em; border-radius: 8px; padding: 8px; resize: vertical; }
+.result .capcut > button { margin-top: 6px; width: 100%; }
