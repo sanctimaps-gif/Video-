@@ -968,8 +968,9 @@ export class Realisateur {
         sc.shots.splice(i, 1); nat = naturals();
       }
     };
-    drop(3, 1); drop(2, 1.6);
-    let speed = speedFor(2.5);
+    // La caméra peut s'accélérer un peu, jamais au point d'aller par à-coups.
+    drop(3, 1); drop(2, 1.3);
+    let speed = speedFor(1.6);
     if (speed > 1.01) { nat = nat.map((n, i) => (MOTION.has(sc.shots[i].action) ? n / speed : n)); notes.push(`Mouvements accélérés ×${speed.toFixed(2)} pour tenir ${target} s.`); } else speed = 1;
     sc.speed = +speed.toFixed(3);
     const free = Math.max(0, target - nat.reduce((a, b) => a + b, 0));

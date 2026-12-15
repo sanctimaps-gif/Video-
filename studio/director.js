@@ -94,6 +94,37 @@ export class Director {
     }
   }
 
+  /** Combien d'étapes de caméra un plan demande, d'après l'endroit où l'on est. */
+  etapes(shot) {
+    const snap = this.sm.snapshot(); const p = shot.params || {};
+    const iso = p.country || this.sm.memory.country;
+    const cont = iso ? this.data.countryById?.get(iso)?.continent : p.continent;
+    const versPays = () => {
+      if (snap.mode === 'world') return 2;
+      if (snap.mode === 'continent') return this.sm.memory.continent === cont ? 1 : 3;
+      if (this.sm.memory.country === iso) return 0;
+      return this.sm.memory.continent === cont ? 2 : 3;
+    };
+    switch (shot.action) {
+      case 'open_continent': return snap.mode === 'world' ? 1 : 2;
+      case 'open_country': return Math.max(1, versPays());
+      case 'zoom_to_place': case 'pan_to_place': case 'frame_view': return versPays() + 1;
+      case 'establish_world': case 'back_to_world': case 'fit_country': case 'level_up':
+      case 'zoom_in': case 'zoom_out': case 'pan': return 1;
+      default: return 0;
+    }
+  }
+
+  /** Le style d'un plan de mouvement : ses transitions étirées sur la durée du plan. */
+  styleFor(shot, base) {
+    const n = this.etapes(shot);
+    if (!n || !shot.duration) return base;
+    // Huit dixièmes du plan en mouvement, deux pour se poser ; ni éclair, ni langueur.
+    const parEtape = Math.min(4.5, Math.max(1.1, (shot.duration * 0.8) / n));
+    return parEtape > base.transition * 1.05 || parEtape < base.transition * 0.95
+      ? scaled(base, base.transition / parEtape) : base;
+  }
+
   /** Joue le scénario. ``rehearsal`` : vérifie sans se soucier du minutage. */
   async play(scenario, { rehearsal = false } = {}) {
     this.stopped = false;
@@ -104,9 +135,15 @@ export class Director {
     // Retard accumulé (ms) : une action plus longue que prévu est rattrapée
     // sur les attentes suivantes, pour que la vidéo garde sa durée.
     this.debt = 0;
+    const base = this.sm.style;
     for (const shot of scenario.shots) {
       if (this.stopped) break;
       this.hooks.onShot?.(shot, rehearsal);
+      // Le mouvement remplit la scène : chaque étape du trajet (monde → continent
+      // → pays → lieu) dure sa part du temps de la scène, au lieu d'un temps
+      // fixe suivi d'une image figée. Une caméra pressée puis immobile, c'est ce
+      // qui donnait à la vidéo ses à-coups.
+      this.sm.style = rehearsal ? base : this.styleFor(shot, base);
       const t0 = this.sm.clock.now();
       let rep;
       // Une panne du rendu (et non du plan) arrête la prise : elle reprendra à la dernière image rangée.
@@ -118,6 +155,7 @@ export class Director {
       }
       this.hooks.onReport?.(shot, rep, rehearsal, (this.sm.clock.now() - t0) / 1000);
     }
+    this.sm.style = base;
     return reports;
   }
   stop() { this.stopped = true; }

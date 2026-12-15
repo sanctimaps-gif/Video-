@@ -103,9 +103,9 @@ export class FrameRenderer {
     this.ctx = this.canvas.getContext('2d');
     this.styleCache = new Map(); this.images = new Map();
     this.dirty = true; this.overlay = null; this.frames = 0; this.thumb = null; this.thumbAt = thumbAt; this.overlayRenders = 0; this.mapMs = 0; this.overlayMs = 0;
-    // Caméra virtuelle : jamais plus de ~2 s sur le même plan (voir ``camera``).
+    // Caméra virtuelle : jamais plus de ~2 s immobile (voir ``camera``).
     this.cam = { k: 1, fx: 0.5, fy: 0.5, from: null, at: 0, still: 0, cut: 0, cuts: 0 };
-    this.maxStill = Math.round(fps * 1.5);
+    this.maxStill = Math.round(fps * 2);
   }
   get D() { return this.iframe.contentDocument; }
 
@@ -456,13 +456,17 @@ export class FrameRenderer {
    */
   /**
    * Caméra virtuelle. Le spectateur décroche quand l'image ne bouge plus : dès
-   * que la carte et l'interface restent quasi identiques pendant 1,5 s (lecture
-   * d'une fiche, pause), un zoom de relance change le plan — tour à tour vers le
-   * haut, vers le bas, un plan plus large — en 0,2 s, comme une coupe de
-   * monteur. Titres, sous-titres et souris sont posés ensuite, jamais coupés.
+   * que la carte et l'interface restent quasi identiques pendant 2 s (lecture
+   * d'une fiche, pause), la caméra glisse doucement vers un autre cadrage —
+   * tour à tour vers le haut, un plan large, vers le bas — en près de deux
+   * secondes, avec une accélération et un freinage progressifs. Elle part
+   * toujours du cadrage affiché à l'image d'avant : jamais de saut. (L'ancienne
+   * coupe en 0,2 s faisait sauter toute la page d'un bloc : c'était l'à-coup.)
+   * Titres, sous-titres et souris sont posés ensuite, jamais coupés.
    */
   camera() {
     const W = this.width, H = this.height, cam = this.cam;
+    cam.cur ||= { k: 1, fx: 0.5, fy: 0.5 };
     // Ce qui a changé depuis l'image précédente, sur une vignette de 24×24.
     if (!this.probe) { this.probe = document.createElement('canvas'); this.probe.width = this.probe.height = 24; this.probeCtx = this.probe.getContext('2d', { willReadFrequently: true }); }
     this.probeCtx.drawImage(this.canvas, 0, 0, 24, 24);
@@ -473,28 +477,34 @@ export class FrameRenderer {
     if (this.planProbe) for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - this.planProbe[i]) + Math.abs(px[i + 1] - this.planProbe[i + 1]);
     diff /= 24 * 24 * 2;
     if (!this.planProbe || diff > 12) { this.planProbe = new Uint8ClampedArray(px); cam.still = 0; } else cam.still += 1;
-    // Trop longtemps sur le même plan : on coupe vers un autre cadrage.
-    if (cam.still >= this.maxStill) {
+    const glisse = Math.round(this.fps * 1.8);
+    // Trop longtemps sur le même plan, et la caméra posée : elle repart vers un autre cadrage.
+    if (cam.still >= this.maxStill && !cam.from) {
       const wide = W > H;
       const SHOTS = wide
-        ? [{ k: 1.2, fx: 0.5, fy: 0.42 }, { k: 1, fx: 0.5, fy: 0.5 }, { k: 1.3, fx: 0.62, fy: 0.56 }, { k: 1.12, fx: 0.38, fy: 0.5 }]
-        : [{ k: 1.22, fx: 0.5, fy: 0.34 }, { k: 1, fx: 0.5, fy: 0.5 }, { k: 1.32, fx: 0.5, fy: 0.68 }, { k: 1.1, fx: 0.5, fy: 0.5 }];
-      let next = SHOTS[cam.cut % SHOTS.length];
-      if (next.k === cam.k && next.fx === cam.fx && next.fy === cam.fy) next = SHOTS[(cam.cut + 1) % SHOTS.length];
-      cam.from = { k: cam.k, fx: cam.fx, fy: cam.fy }; cam.at = this.frames;
-      Object.assign(cam, next); cam.cut += 1; cam.cuts += 1; cam.still = 0;
+        ? [{ k: 1.14, fx: 0.5, fy: 0.44 }, { k: 1.02, fx: 0.5, fy: 0.5 }, { k: 1.18, fx: 0.58, fy: 0.54 }, { k: 1.08, fx: 0.42, fy: 0.5 }]
+        : [{ k: 1.14, fx: 0.5, fy: 0.4 }, { k: 1.02, fx: 0.5, fy: 0.5 }, { k: 1.18, fx: 0.5, fy: 0.62 }, { k: 1.08, fx: 0.5, fy: 0.5 }];
+      const next = SHOTS[cam.cut % SHOTS.length];
+      cam.from = { ...cam.cur }; cam.to = next; cam.at = this.frames;
+      cam.cut += 1; cam.cuts += 1; cam.still = 0;
       this.planProbe = null; // le nouveau cadrage ouvre un nouveau plan
     }
-    // Le passage d'un cadrage à l'autre : 0,2 s, avec une accélération douce.
-    const t = cam.from ? Math.min(1, (this.frames - cam.at) / Math.max(1, Math.round(this.fps * 0.2))) : 1;
-    const e = 1 - (1 - t) ** 3;
-    const mix = (a, b) => a + (b - a) * e;
-    let k = cam.from ? mix(cam.from.k, cam.k) : cam.k; const fx = cam.from ? mix(cam.from.fx, cam.fx) : cam.fx, fy = cam.from ? mix(cam.from.fy, cam.fy) : cam.fy;
-    if (t >= 1) cam.from = null;
-    // Dans chaque plan, une lente poussée vers l'avant (+5 % en 2 s) : l'image n'est
-    // jamais parfaitement immobile, même sur un écran presque blanc de l'application.
-    const push = 1 + 0.05 * Math.min(1, (this.frames - cam.at) / (this.fps * 2));
-    k *= push;
+    let { k, fx, fy } = cam.cur;
+    if (cam.from) {
+      // Accélération puis freinage, sur près de deux secondes.
+      const t = Math.min(1, (this.frames - cam.at) / glisse);
+      const e = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+      k = cam.from.k + (cam.to.k - cam.from.k) * e;
+      fx = cam.from.fx + (cam.to.fx - cam.from.fx) * e;
+      fy = cam.from.fy + (cam.to.fy - cam.from.fy) * e;
+      if (t >= 1) { cam.from = null; cam.base = { ...cam.to }; cam.posee = this.frames; }
+    } else if (cam.base) {
+      // Posée, la caméra continue d'avancer très lentement (+3 % en 4 s) : l'image
+      // n'est jamais parfaitement immobile, et le mouvement ne s'arrête jamais net.
+      const p = Math.min(1, (this.frames - cam.posee) / (this.fps * 4));
+      k = cam.base.k * (1 + 0.03 * (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2));
+    }
+    cam.cur = { k, fx, fy };
     this.view = null;
     if (k <= 1.001) return;
     const sw = W / k, sh = H / k;
