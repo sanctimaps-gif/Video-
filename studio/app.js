@@ -854,6 +854,15 @@ async function renderJob(job) {
     const started = performance.now();
     shotStarts = {};
     subtitleClips = job.subtitles !== false && job.voiceClips?.length ? new Map(job.voiceClips.map((c) => [c.id, c.seconds])) : null;
+    // Sans voix off : les phrases du script en sous-titres quand même, au rythme de la lecture.
+    if (job.subtitles !== false && !subtitleClips) {
+      const S = scn.shots, said = S.map((s, i) => (s.narration ? i : -1)).filter((i) => i >= 0);
+      subtitleClips = new Map(said.map((i, k) => {
+        const span = S.slice(i, said[k + 1] ?? S.length).reduce((a, s) => a + s.duration, 0);
+        return [S[i].id, Math.max(1, Math.min(span, speechSeconds(S[i].narration)))];
+      }));
+      if (!subtitleClips.size) subtitleClips = null;
+    }
     try {
       await director.play(scn);
     } finally {
@@ -862,6 +871,9 @@ async function renderJob(job) {
     const done = await renderer.finish();
     job.frames = done.frames; job.framesDone = done.frames; job.status = 'encoding'; job.updated = Date.now();
     job.shotStarts = shotStarts; shotStarts = null; subtitleClips = null;
+    // Vidéo accélérée à l'assemblage pour tenir la durée : les sous-titres suivent.
+    const pace = job.target && !job.voiceClips?.length && done.frames / 30 > job.target + 0.1 ? job.target / (done.frames / 30) : 1;
+    job.subs = (done.subs || []).map((x) => ({ text: x.text, from: x.from * pace, to: x.to * pace }));
     // La durée demandée : la vidéo filmée plus longue sera accélérée à l'assemblage pour y tenir exactement.
     job.target = scn.target || null;
     if (job.target && !job.voiceClips?.length && done.frames / 30 > job.target + 0.1) log(`Filmé : ${(done.frames / 30).toFixed(1)} s ; la vidéo est accélérée (×${(done.frames / 30 / job.target).toFixed(2)}) pour durer ${job.target} s, sans couper de scène.`);
@@ -1069,6 +1081,8 @@ const known = new Map();
 
 function notifyDone(item) {
   known.set(item.id, item);
+  // La vidéo et son texte pour CapCut s'affichent tout de suite, sous le studio.
+  playItem(item);
   if (!IOS) {
     // Ordinateur : téléchargement direct, sans rien demander.
     const a = document.createElement('a'); a.href = URL.createObjectURL(item.blob); a.download = fileName(item);
@@ -1077,6 +1091,7 @@ function notifyDone(item) {
     log(`Vidéo enregistrée automatiquement : ${a.download} (dossier Téléchargements).`);
     toast(`✅ Vidéo terminée : « ${item.title} ». Elle est dans la bibliothèque et dans vos téléchargements.`, [
       { label: '▶ Ouvrir', primary: true, run: async () => playItem(await library.get(item.id)) },
+      { label: '📋 Texte pour CapCut', run: async () => playItem(await library.get(item.id)) },
     ]);
     return;
   }
@@ -1085,6 +1100,7 @@ function notifyDone(item) {
   toast(`✅ Vidéo terminée : « ${item.title} ». Elle est enregistrée dans l'application (bibliothèque).`, [
     { label: '📲 Enregistrer sur mon téléphone', primary: true, run: () => saveToDevice(item.id) },
     { label: '▶ Ouvrir', run: async () => playItem(await library.get(item.id)) },
+    { label: '📋 Texte pour CapCut', run: async () => playItem(await library.get(item.id)) },
   ]);
 }
 
@@ -1177,7 +1193,7 @@ async function showResult(out, job = null) {
   for (let i = 0; i < 3 && !item; i++) {
     try {
       item = await library.add({ blob: out.blob, thumb, title: job?.title || (scenario?.title || ui.request.value.split(/[.:]/)[0]).trim().slice(0, 80) || 'Vidéo SanctiMaps',
-        seconds: out.seconds, aspect: job?.aspect || ui.aspect.value, codec: out.codec, ext: out.ext, scenario: job?.scenario || scenario });
+        seconds: out.seconds, aspect: job?.aspect || ui.aspect.value, codec: out.codec, ext: out.ext, scenario: job?.scenario || scenario, subs: job?.subs || null });
     } catch (e) { lastError = e; await new Promise((r) => setTimeout(r, 500)); }
   }
   if (!item) {
@@ -1212,13 +1228,65 @@ function playItem(item) {
       ${shareable ? '<button class="primary share">Enregistrer / partager</button>' : ''}
       <a class="dl" download="${name}"><button class="${shareable ? '' : 'primary'}">Télécharger (${(item.ext || 'mp4').toUpperCase()}, ${(item.blob.size / 1e6).toFixed(1)} Mo)</button></a>
     </div>
-    <p class="hint">${shareable ? 'Sur iPhone : « Enregistrer / partager » puis « Enregistrer la vidéo » pour la mettre dans Photos.' : ''}</p>`;
+    <p class="hint">${shareable ? 'Sur iPhone : « Enregistrer / partager » puis « Enregistrer la vidéo » pour la mettre dans Photos.' : ''}</p>
+    <div class="capcut"></div>`;
   ui.result.querySelector('h2').textContent = item.title || 'Vidéo';
   ui.result.querySelector('video').src = url;
   ui.result.querySelector('a.dl').href = url;
   ui.result.querySelector('.share')?.addEventListener('click', () => navigator.share({ files: [file], title: item.title || 'SanctiMaps' }).catch(() => {}));
+  showCapcut(ui.result.querySelector('.capcut'), item);
   ui.result.hidden = false;
   ui.result.scrollIntoView({ behavior: 'smooth' });
+}
+
+/**
+ * Le texte à coller dans CapCut (ou TikTok, Instagram) : la légende du post avec
+ * ses hashtags, le texte de la voix off, et les sous-titres minutés (.srt).
+ */
+function capcutTexts(scn, subs = null) {
+  const shots = scn?.shots || [];
+  const said = shots.map((s) => (s.narration || '').trim()).filter(Boolean);
+  const script = said.join('\n\n');
+  const title = (scn?.title || 'SanctiMaps').replace(/\s+/g, ' ').trim();
+  const hook = (shots[0]?.caption?.top && shots[0].caption.title) || (said[0] || '').split(/(?<=[.!?…])\s+/)[0] || title;
+  const tag = (t) => '#' + t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/['’-]/g, ' ').split(/\s+/).filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1)).join('').replace(/[^\w]/g, '');
+  const topic = title.replace(/^(saint|sainte|bienheureux|bienheureuse|vénérable|saint\(e\))\s+/i, '').replace(/^SanctiMaps\s*:\s*/i, '');
+  const tags = [...new Set([tag(title), topic.length < 30 ? tag(topic) : null, '#Saints', '#Catholique', '#Foi', '#Histoire', '#SanctiMaps', '#PourToi'].filter((x) => x && x.length > 2))];
+  const caption = `${hook}${/[.!?…]$/.test(hook) ? '' : ' 👀'}\n\n${title} : découvre son histoire et tous les saints sur la carte 👉 sanctimaps.fr\n\n${tags.join(' ')}`;
+  // Les sous-titres : ceux affichés dans la vidéo, sinon le script réparti sur les scènes.
+  let list = subs?.length ? subs : null;
+  if (!list) { let t = 0; list = []; for (const s of shots) { if (s.narration) list.push({ text: s.narration, from: t, to: t + s.duration }); t += s.duration; } }
+  const ts = (x) => { const ms = Math.round(x * 1000), h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
+  const srt = list.map((c, i) => `${i + 1}\n${ts(c.from)} --> ${ts(Math.max(c.to, c.from + 0.3))}\n${c.text}\n`).join('\n');
+  return { caption, script, srt };
+}
+
+function showCapcut(box, item) {
+  if (!box) return;
+  const { caption, script, srt } = capcutTexts(item.scenario, item.subs);
+  if (!script && !caption) { box.hidden = true; return; }
+  box.innerHTML = `<h3>📋 Texte pour CapCut</h3>
+    <p class="hint">Touchez « Copier », puis collez dans CapCut (Texte → Ajouter du texte, ou la légende du post).</p>
+    <label>Légende du post (avec hashtags)</label><textarea readonly rows="6" class="cc-caption"></textarea>
+    <button class="cc-copy" data-k="caption">Copier la légende</button>
+    <label>Texte de la voix off</label><textarea readonly rows="8" class="cc-script"></textarea>
+    <button class="cc-copy" data-k="script">Copier le texte</button>
+    <label>Sous-titres minutés (.srt — CapCut ordinateur : Texte → Importer)</label>
+    <div class="actions"><button class="cc-copy" data-k="srt">Copier les sous-titres</button><a class="cc-srt" download><button>Télécharger le .srt</button></a></div>`;
+  const texts = { caption, script, srt };
+  box.querySelector('.cc-caption').value = caption;
+  box.querySelector('.cc-script').value = script;
+  const a = box.querySelector('.cc-srt');
+  a.href = URL.createObjectURL(new Blob([srt], { type: 'application/x-subrip' }));
+  a.download = fileName(item).replace(/\.[a-z0-9]+$/i, '') + '.srt';
+  for (const b of box.querySelectorAll('.cc-copy')) b.addEventListener('click', async () => {
+    const text = texts[b.dataset.k];
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+    const old = b.textContent; b.textContent = '✅ Copié'; setTimeout(() => { b.textContent = old; }, 1500);
+  });
 }
 
 /** Vignette tirée de la vidéo elle-même (enregistrements de l'onglet). */

@@ -157,6 +157,10 @@ dans Photos sans ce geste). Il n'y a pas de serveur : la vidéo est calculée pa
   Les boutons qui feraient sortir de la vidéo (téléchargement, autorisation du téléphone,
   installation, compte, envoi d'une proposition) ne sont jamais pressés. Chaque chargement de
   la carte repart des réglages par défaut du site.
+* **Sous-titres continus** : du début à la fin, toujours un texte à l'écran (le dernier morceau reste
+  jusqu'au suivant) ; même sans voix off, le script s'affiche en sous-titres.
+* **📋 Texte pour CapCut** : sous la vidéo terminée (et depuis la bibliothèque), la légende du post
+  avec hashtags, le texte de la voix off et les sous-titres minutés (.srt), chacun avec « Copier ».
 * **Nombre de scènes adapté à la durée** : plus la vidéo est longue, plus il y a d'arrêts (jusqu'à
   9 lieux de vie, plusieurs villes d'un pays, 2 ou 3 saints du jour, apparitions ou miracles, un
   second saint du pays, ses contemporains).

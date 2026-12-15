@@ -603,10 +603,15 @@ export class FrameRenderer {
     const per = seconds * this.fps / w.length;
     let at = this.frames;
     this.sub = chunks.map((c) => { const from = at; at += Math.max(1, Math.round(c.length * per)); return { text: c.join(' '), from, to: at }; });
+    (this.subLog ||= []).push(...this.sub);
   }
 
   drawSubtitle() {
-    const c = this.sub?.find((x) => this.frames >= x.from && this.frames < x.to); if (!c) return;
+    // Le sous-titre ne disparaît jamais en cours de vidéo : entre deux phrases, le
+    // dernier morceau reste à l'écran jusqu'au suivant (le spectateur garde un texte à lire).
+    let c = this.sub?.find((x) => this.frames >= x.from && this.frames < x.to);
+    if (!c && this.sub?.length && this.frames >= this.sub.at(-1).to) c = this.sub.at(-1);
+    if (!c) return;
     const ctx = this.ctx, W = this.width, H = this.height, u = Math.min(W, H) / 1080, wide = W > H;
     const size = Math.round((wide ? 46 : 58) * u);
     ctx.save();
@@ -647,7 +652,10 @@ export class FrameRenderer {
     destroyContext(this.context);
     this.release();
     const drawn = Math.max(1, this.frames - this.skip);
-    return { frames: this.frames, thumb: this.thumb ? await this.thumb : null, bytes: this.bytes,
+    // Les sous-titres tels qu'affichés (chacun jusqu'au suivant), en secondes : pour le fichier .srt.
+    const log = (this.subLog || []).slice().sort((a, b) => a.from - b.from);
+    const subs = log.map((x, i) => ({ text: x.text, from: x.from / this.fps, to: (log[i + 1]?.from ?? this.frames) / this.fps }));
+    return { frames: this.frames, subs, thumb: this.thumb ? await this.thumb : null, bytes: this.bytes,
       stats: { mapMs: this.mapMs / drawn, mapRenders: this.mapRenders, cuts: this.cam.cuts, limited: !!this.limited, overlayMs: this.overlayMs / Math.max(1, this.overlayRenders), overlayRenders: this.overlayRenders } };
   }
 

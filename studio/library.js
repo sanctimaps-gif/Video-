@@ -64,10 +64,10 @@ export class Library {
   }
 
   /** Range une vidéo ; demande au navigateur de ne pas effacer la bibliothèque. */
-  async add({ blob, thumb, title, seconds, aspect, codec, ext, scenario }) {
+  async add({ blob, thumb, title, seconds, aspect, codec, ext, scenario, subs }) {
     const id = (crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`);
     const item = { id, created: Date.now(), blob, thumb: thumb || null, title: title || 'Vidéo SanctiMaps',
-      seconds, aspect, codec, ext: ext || 'mp4', size: blob.size, scenario: scenario ? JSON.parse(JSON.stringify(scenario)) : null };
+      seconds, aspect, codec, ext: ext || 'mp4', size: blob.size, scenario: scenario ? JSON.parse(JSON.stringify(scenario)) : null, subs: subs || null };
     try { await this.tx('readwrite', (s) => request(s.put(item))); } catch (e) {
       // Certains Safari refusent de ranger un gros fichier tel quel : on le range en octets bruts.
       const data = await blob.arrayBuffer();
