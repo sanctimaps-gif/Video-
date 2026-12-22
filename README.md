@@ -157,6 +157,13 @@ dans Photos sans ce geste). Il n'y a pas de serveur : la vidéo est calculée pa
   Les boutons qui feraient sortir de la vidéo (téléchargement, autorisation du téléphone,
   installation, compte, envoi d'une proposition) ne sont jamais pressés. Chaque chargement de
   la carte repart des réglages par défaut du site.
+* **Fond de carte détaillé fiable** : les tuiles OpenStreetMap (qui apparaissent en fondu sur le site)
+  sont filmées à pleine opacité à chaque image — plus de carte uniforme ni de flashs ; une image noire
+  (mémoire de Safari vidée) est refaite ou remplacée par la précédente ; l'accéléré garde toutes les
+  images (pas d'à-coups). Les noms de lieux anglais des données sont dits en français.
+* **🔔 Notification « vidéo terminée »** (case dans « Tournage ») : service worker `sw.js`, autorisation
+  demandée au toucher ; sur iPhone, studio ajouté à l'écran d'accueil (iOS 16.4+). La toucher rouvre
+  la vidéo. Le rendu se fait sur l'appareil : studio en arrière-plan ou écran verrouillé, pas fermé.
 * **Sous-titres continus** : du début à la fin, toujours un texte à l'écran (le dernier morceau reste
   jusqu'au suivant) ; même sans voix off, le script s'affiche en sous-titres.
 * **📋 Texte pour CapCut** : sous la vidéo terminée (et depuis la bibliothèque), la légende du post

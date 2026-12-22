@@ -8,6 +8,7 @@ import { FrameRenderer, canRender, encodeJob } from './render.js';
 import { EMOJI, Realisateur, VARIANTS, renumber as renumberScenes } from './realisateur.js';
 import { parseVoiceId, saveVoiceSettings, speak, speakScenario, voiceReady, voiceSettings } from './voix.js';
 import { speechSeconds } from './narrateur.js';
+import { disableNotifications, enableNotifications, notify, notifyState, registerWorker, wanted as notifyWanted } from './notify.js';
 
 const params = new URLSearchParams(location.search);
 const SRC = params.get('src') || 'https://sanctimaps.fr/';
@@ -745,6 +746,7 @@ async function processJob(job) {
       job.failed = e.message; job.failedFatal = !!e.fatal;
       await library.saveJob(job).catch(() => {});
       keepAlive.update('échec du rendu', true);
+      notify('⚠️ Vidéo interrompue', `« ${job.title} » : ${e.message}. Ouvrez le studio pour la reprendre.`, './', `job-${job.id}`);
     }
   } finally {
     clock.endRender(); activeRenderer = null; cancelId = null; pauseId = null; playingScn = null; heartbeat(null); subtitleClips = null; shotStarts = null;
@@ -1081,6 +1083,8 @@ const known = new Map();
 
 function notifyDone(item) {
   known.set(item.id, item);
+  // Notification sur le téléphone (studio en arrière-plan, écran verrouillé) : la toucher rouvre cette vidéo.
+  notify('✅ Vidéo terminée', `« ${item.title} » (${Math.round(item.seconds || 0)} s) est prête dans le studio.`, `./?video=${encodeURIComponent(item.id)}`, `video-${item.id}`);
   // La vidéo et son texte pour CapCut s'affichent tout de suite, sous le studio.
   playItem(item);
   if (!IOS) {
@@ -1993,3 +1997,31 @@ async function recordVoice() {
 
 ui.voice.addEventListener('click', recordVoice);
 
+
+// ===================================================== notifications « vidéo terminée »
+{
+  const box = $('#notify-done'), hint = $('#notify-hint');
+  const say = (text) => { hint.textContent = text; hint.hidden = !text; };
+  const MSG = {
+    install: 'Sur iPhone, les notifications ne marchent que si le studio est ajouté à l\'écran d\'accueil : Safari → Partager → « Sur l\'écran d\'accueil », puis ouvrez-le depuis son icône et cochez cette case.',
+    unsupported: 'Ce navigateur ne permet pas les notifications.',
+    denied: 'Les notifications sont refusées pour le studio. Réglages → Notifications → SanctiMaps Vidéo pour les autoriser.',
+  };
+  const refresh = () => { const st = notifyState(); box.checked = st.ok; say(st.ok ? 'Notification à la fin de chaque vidéo (studio en arrière-plan ou écran verrouillé pendant le rendu).' : notifyWanted() || st.reason === 'install' ? MSG[st.reason] || '' : ''); };
+  box.addEventListener('change', async () => {
+    if (!box.checked) { disableNotifications(); refresh(); return; }
+    const st = await enableNotifications();
+    box.checked = st.ok;
+    say(st.ok ? '✅ Notifications activées : une notification de test vient d\'être envoyée.' : MSG[st.reason] || 'Autorisation non accordée.');
+  });
+  registerWorker().then(refresh, refresh);
+  // Le studio ouvert depuis une notification : la vidéo annoncée s'affiche.
+  const openFrom = async (href) => {
+    const id = new URL(href, location.href).searchParams.get('video'); if (!id) return;
+    const item = await library.get(id).catch(() => null);
+    if (item?.blob || item?.data) playItem(item.blob ? item : { ...item, blob: new Blob([item.data], { type: item.type || 'video/mp4' }) });
+    history.replaceState(null, '', location.pathname);
+  };
+  if (new URLSearchParams(location.search).has('video')) setTimeout(() => openFrom(location.href), 1500);
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'open-video') openFrom(e.data.url); });
+}

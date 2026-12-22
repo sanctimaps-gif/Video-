@@ -470,7 +470,7 @@ export class Narrateur {
       city: S.city ? S.city.replace(/\s*\(.*\)$/, '') : '',
       country: S.country ? this.data.countryName(S.country) : '',
       desc: (T.desc?.fr || '').trim(), bio: storySentences(T.bio?.fr),
-      patronage: S.patronage?.fr ? andList(low(S.patronage.fr)) : '',
+      patronage: S.patronage?.fr ? andList(low(S.patronage.fr)).replace(/\bles malades de la tête\b/g, 'ceux qui souffrent de maux de tête').replace(/\bmalades de la tête\b/g, 'personnes souffrant de maux de tête') : '',
       feast: feast ? `${+feast[2] === 1 ? '1er' : +feast[2]} ${MONTHS[+feast[1] - 1]}` : '',
       feastSoon: feast ? Math.abs(((new Date(now, +feast[1] - 1, +feast[2]) - new Date()) / 864e5)) < 10 : false,
       death, grave, anecdotes: [

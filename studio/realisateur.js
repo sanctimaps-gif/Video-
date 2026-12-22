@@ -17,6 +17,20 @@ import { Narrateur, ideeGenerale, rng, speechSeconds, voiceWishes } from './narr
 
 export const DEFAULT_DURATION = 45;
 
+/**
+ * Certains lieux n'ont qu'un nom anglais dans les données (« Convent of Saint
+ * Joseph ») : la voix et les titres le disent en français (« couvent Saint-Joseph »).
+ */
+export function frenchPlace(nom = '') {
+  const KIND = { convent: 'couvent', monastery: 'monastère', abbey: 'abbaye', church: 'église', cathedral: 'cathédrale', basilica: 'basilique',
+    chapel: 'chapelle', shrine: 'sanctuaire', sanctuary: 'sanctuaire', priory: 'prieuré', castle: 'château', college: 'collège', hospital: 'hôpital' };
+  const m = /^(?:the\s+)?(convent|monastery|abbey|church|cathedral|basilica|chapel|shrine|sanctuary|priory|castle|college|hospital)\s+of\s+(?:the\s+)?(.+)$/i.exec(nom.trim());
+  if (!m) return nom;
+  let rest = m[2].replace(/\bSaint\s+([A-Z][\w'-]+)/g, 'Saint-$1').replace(/\bSaints\b/g, 'Saints').replace(/\bOur Lady\b/g, 'Notre-Dame')
+    .replace(/\bSanta\s+(?=[A-Z])/g, 'Santa ').replace(/\bHoly Spirit\b/g, 'Saint-Esprit').replace(/\bHoly Cross\b/g, 'Sainte-Croix').replace(/\bIncarnation\b/g, 'l\'Incarnation');
+  return `${KIND[m[1].toLowerCase()]} ${rest}`;
+}
+
 /** Les trois versions qu'on peut proposer pour une même demande. */
 export const VARIANTS = {
   informative: { label: 'Informative', style: 'educational', lieuxMax: 3, continent: true, reading: 1.25, intro: 1,
@@ -522,7 +536,7 @@ export class Realisateur {
     list.sort((a, b) => LIFE.indexOf(a.quoi) - LIFE.indexOf(b.quoi));
     // Deux lieux presque confondus (même ville) : un seul arrêt.
     const kept = [];
-    for (const l of list) if (kept.every((k) => Math.hypot(k.x - l.x, k.y - l.y) > 60)) kept.push({ ...l, iso: this.data.countryAt(l.x, l.y) });
+    for (const l of list) if (kept.every((k) => Math.hypot(k.x - l.x, k.y - l.y) > 60)) kept.push({ ...l, nom: frenchPlace(l.nom), iso: this.data.countryAt(l.x, l.y) });
     return kept;
   }
 
