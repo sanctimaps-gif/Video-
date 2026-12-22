@@ -210,6 +210,11 @@ export class FrameRenderer {
       const cs = win.getComputedStyle(el);
       style = PROPS.map((p) => { const v = cs.getPropertyValue(p); return v && v !== 'none' && v !== 'normal' && v !== 'auto' ? `${p}:${v}` : (p === 'display' && v === 'none' ? 'display:none' : (p === 'fill' && v === 'none' ? 'fill:none' : (p === 'stroke' && v === 'none' ? 'stroke:none' : ''))); })
         .filter(Boolean).join(';');
+      // Un élément en plein fondu CSS (tuile OpenStreetMap qui apparaît en 240 ms,
+      // aplat de pays qui s'efface) : son style du moment n'est pas gardé. Gardé,
+      // il servait à toutes les tuiles suivantes — presque transparentes — et le
+      // fond détaillé ne se montrait qu'une image de temps en temps (flashs).
+      if (el.getAnimations?.().length) return style;
       this.styleCache.set(sig, style);
     }
     return style;
@@ -362,6 +367,18 @@ export class FrameRenderer {
         this.dirty = true;
       }
     }
+    // Une image entièrement noire (Safari a vidé la mémoire de la toile) : refaite,
+    // sinon l'image précédente est répétée — jamais de flash noir dans la vidéo.
+    for (let k = 0; k < 2 && this.frames > 0 && this.blank(); k++) {
+      this.dirty = true; this.mapDirty = true; this.goodMap = null; this.goodOverlay = null;
+      this.onWarn?.(`Image ${this.frames} — image noire, nouveau dessin`);
+      await this.drawFrame().catch(() => {});
+    }
+    if (this.frames > 0 && this.lastBlob && this.blank()) {
+      this.bytes += this.lastBlob.size; this.batch.push({ i: this.frames, blob: this.lastBlob }); this.frames += 1;
+      if (this.batch.length >= 15) await this.flush();
+      return;
+    }
     // La vignette de la bibliothèque : une image prise vers le premier tiers.
     if (!this.thumb && this.thumbAt >= 0 && this.frames >= this.thumbAt) this.captureThumb();
     // L'iPhone peut refuser une image quand sa mémoire de dessin est pleine :
@@ -377,7 +394,7 @@ export class FrameRenderer {
         await new Promise((r) => setTimeout(r, 300 * (k + 1)));
       }
     }
-    this.bytes += blob.size;
+    this.bytes += blob.size; this.lastBlob = blob;
     this.batch.push({ i: this.frames, blob });
     this.frames += 1;
     if (this.batch.length >= 15) await this.flush();
@@ -431,6 +448,18 @@ export class FrameRenderer {
       const target = a.effect?.target; if (!target || !svg.contains(target)) return false;
       const p = a.effect?.getComputedTiming().progress; return p != null;
     });
+  }
+
+  /** La toile est-elle toute noire (ou vide) ? Vérifié sur une vignette de 8×8. */
+  blank() {
+    try {
+      if (!this.blankProbe) { this.blankProbe = document.createElement('canvas'); this.blankProbe.width = this.blankProbe.height = 8; }
+      const g = this.blankProbe.getContext('2d', { willReadFrequently: true });
+      g.clearRect(0, 0, 8, 8); g.drawImage(this.canvas, 0, 0, 8, 8);
+      const d = g.getImageData(0, 0, 8, 8).data; let max = 0;
+      for (let i = 0; i < d.length; i += 4) max = Math.max(max, d[i], d[i + 1], d[i + 2]);
+      return max < 12;
+    } catch { return false; }
   }
 
   /** Copie de secours d'un calque réussi (une seule toile par calque, réutilisée). */
@@ -711,9 +740,16 @@ export async function encodeJob(library, job, onProgress = () => {}) {
       } catch (e) { soundNote = `son non calculé (${e.message}) : vidéo muette`; sound = null; }
     }
   }
-  // Accéléré : une image sur k ; voix plus longue que les images : la dernière image est répétée.
-  const source = (k) => (out < n ? Math.floor(k * n / out) : Math.min(n - 1, k));
-  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: picked.mux, width, height, frameRate: fps },
+  // Accéléré : TOUTES les images sont gardées, chacune un peu plus brève
+  // (ex. ×1,15 : 34,5 images/s). Sauter une image sur 7 faisait des à-coups
+  // visibles dans les mouvements de la carte. Voix plus longue que les images :
+  // la dernière image est répétée.
+  const fast = out < n;
+  const count = fast ? n : out;
+  const source = (k) => Math.min(n - 1, k);
+  const step = 1e6 / fps * (fast ? out / n : 1); // durée d'une image, en µs
+  // En accéléré, les instants des images ne tombent plus sur des 1/30 s : échelle de temps fine.
+  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: picked.mux, width, height, ...(fast ? {} : { frameRate: fps }) },
     ...(sound ? { audio: { codec: aconf.mux, numberOfChannels: 2, sampleRate: aconf.sampleRate } } : {}),
     fastStart: 'in-memory' });
   let failure = null;
@@ -722,20 +758,20 @@ export async function encodeJob(library, job, onProgress = () => {}) {
   let last = null;
   try {
     let from = -1, blobs = [], shown = -1;
-    for (let i = 0; i < out; i++) {
+    for (let i = 0; i < count; i++) {
       if (failure) throw failure;
       const src = source(i);
       if (src >= from + blobs.length || src < from) { from = src; blobs = await library.frames(job.id, from, Math.min(n, from + 30)); }
       // Une image manquante (page fermée entre deux rangements) : on répète la précédente.
       if (src !== shown && blobs[src - from]) { last?.close(); last = await createImageBitmap(blobs[src - from]); shown = src; }
       if (!last) continue;
-      const frame = new VideoFrame(last, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+      const frame = new VideoFrame(last, { timestamp: Math.round(i * step), duration: Math.round(step) });
       encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
       frame.close();
       while (encoder.encodeQueueSize > 4 && !failure) {
         await new Promise((r) => { encoder.addEventListener?.('dequeue', r, { once: true }); setTimeout(r, 50); });
       }
-      if (i % 15 === 0) onProgress(i, out);
+      if (i % 15 === 0) onProgress(i, count);
     }
     await encoder.flush();
     if (failure) throw failure;
@@ -747,7 +783,7 @@ export async function encodeJob(library, job, onProgress = () => {}) {
     last?.close();
     try { encoder.close(); } catch { /* déjà fermé */ }
   }
-  onProgress(out, out);
+  onProgress(count, count);
   return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4', type: 'video/mp4', seconds: out / fps, codec: picked.mux,
     sound: sound ? [job.music && 'musique', clips.length ? 'voix off IA' : job.voice && 'voix off'].filter(Boolean).join(' + ') : '', soundNote };
 }
